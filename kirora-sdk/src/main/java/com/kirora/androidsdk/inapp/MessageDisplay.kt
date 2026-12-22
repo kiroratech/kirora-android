@@ -611,7 +611,11 @@ internal class MessageDisplay(
                 remove(InAppPresenter.Shown(closed = false, snoozedForMs = snooze, keep = step.screens != null))
             }
             after.dismiss || after.followOn -> {
-                if (after.submitted) complete(null)
+                if (after.submitted) {
+                    complete(null)
+                    // Its click alone doesn't close it for Kirora: an answer may have been missing (correction 23).
+                    report("dismissed") { addProperty("reason", "completed") }
+                }
                 remove(InAppPresenter.Shown(closed = true, followOn = if (after.followOn) after.componentId else null))
             }
         }

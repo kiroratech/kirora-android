@@ -1,5 +1,8 @@
 package com.kirora.androidsdk.inapp
 
+import androidx.compose.ui.unit.DpRect
+import org.robolectric.annotation.GraphicsMode
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
@@ -96,6 +99,64 @@ internal class MessageRenderTest {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContentView(ComposeView(activity).apply { setContent { content(message) } })
         return message
+    }
+
+    /** First in the message, a question's label makes room for the close button; its scale doesn't. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aScaleBesideTheCloseButtonStaysOnOneRow() {
+        val (scale, close) = scaleFirst(showLabel = true)
+        val label = rule.onNodeWithContentDescription("How likely are you to recommend us to a friend?").getUnclippedBoundsInRoot()
+        assertTrue("$label $close", label.right <= close.left && label.bottom <= scale.top)
+    }
+
+    /** Without a label, which is the default, it starts below the button. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aScaleWithoutALabelStartsBelowTheCloseButton() {
+        val (scale, close) = scaleFirst(showLabel = false)
+        assertTrue("$scale $close", close.bottom <= scale.top)
+    }
+
+    /** A 0 to 10 scale first in a message: where it's drawn, on one row, and where the close button is. */
+    private fun scaleFirst(showLabel: Boolean): Pair<DpRect, DpRect> {
+        val options = (0..10).joinToString { """{ "value": $it, "label": "$it" }""" }
+        show(
+            """[ { "id": "main", "root": { "type": "column", "padding": 24, "children": [
+                 { "type": "choicePicker", "questionId": "nps", "label": "How likely are you to recommend us to a friend?",
+                   "showLabel": $showLabel, "displayStyle": "scale", "options": [ $options ] } ] } } ]"""
+        )
+        fun words(text: String) = rule.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        assertEquals(words("0").top.value, words("10").top.value, 1f)
+        return words("0") to rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+    }
+
+    /** The layouts every SDK draws alike (correction 24). */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theCloseButtonLinksAndButtonsAreLaidOutAsOnEveryPlatform() {
+        fun button(id: String, text: String, variant: String) =
+            """{ "type": "button", "id": "$id", "text": "$text", "variant": "$variant", "actions": [ { "type": "dismiss" } ] }"""
+        show(
+            """[ { "id": "main", "root": { "type": "column", "gap": 12, "padding": 24, "children": [
+                 { "type": "text", "variant": "title", "text": "Delete this project and everything that is in it?" },
+                 ${button("more", "Read more", "link")},
+                 { "type": "row", "gap": 8, "children": [ ${button("no", "No", "secondary")}, ${button("yes", "Yes", "primary")} ] },
+                 { "type": "row", "gap": 8, "children": [
+                   ${button("keep", "Keep this project for now", "secondary")}, ${button("delete", "Delete this project for good", "primary")} ] }
+               ] } } ]"""
+        )
+        fun words(text: String) = rule.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val close = rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+        val title = words("Delete this project and everything that is in it?")
+        // Beside the title, not above it, and never over its words.
+        assertTrue("$title $close", title.top < close.bottom && title.right <= close.left)
+        assertEquals(title.left.value, words("Read more").left.value, 1f)
+        // Two short labels stay side by side, in the order written.
+        assertEquals(words("No").top.value, words("Yes").top.value, 1f)
+        assertTrue(words("No").right < words("Yes").left)
+        // Two long ones stack, with the primary button on top.
+        assertTrue(words("Delete this project for good").bottom < words("Keep this project for now").top)
     }
 
     @Test

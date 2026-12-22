@@ -255,7 +255,7 @@ internal class PlacementTest {
     @Test
     fun spaceBetweenKeepsTheGapAndSharesOnlyTheSpaceLeft() {
         show(
-            """{ "type": "column", "gap": 12, "children": [
+            """{ "type": "column", "gap": 12, "padding": 24, "children": [
                  { "type": "column", "id": "fit", "label": "Fit", $tap, "justify": "spaceBetween", "gap": 12, "children": [
                    { "type": "text", "text": "A1" }, { "type": "text", "text": "A2" }
                  ] },

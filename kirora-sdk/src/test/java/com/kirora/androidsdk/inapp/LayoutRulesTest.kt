@@ -1,6 +1,8 @@
 package com.kirora.androidsdk.inapp
 
-import com.kirora.androidsdk.inapp.ui.scaleColumns
+import com.kirora.androidsdk.inapp.ui.ScaleRows
+import com.kirora.androidsdk.inapp.ui.buttonWidths
+import com.kirora.androidsdk.inapp.ui.scaleRows
 import com.kirora.androidsdk.inapp.ui.trailingButtons
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
@@ -9,13 +11,30 @@ import org.junit.Test
 /** Layout rules Android shares with the web SDK's renderer. */
 internal class LayoutRulesTest {
     @Test
-    fun aScaleFillsItsRowsEvenly() {
-        // 0 to 10 in a 352-wide message: 6 and 5, never 10 and a lone 11th.
-        assertEquals(6, scaleColumns(11, 352f))
-        // In a 280-wide modal, 5 fit, so three rows: 4, 4 and 3.
-        assertEquals(4, scaleColumns(11, 280f))
-        assertEquals(5, scaleColumns(5, 280f))
-        assertEquals(1, scaleColumns(3, 20f))
+    fun aScaleStaysOnOneRowWhileItsCellsCanBeTapped() {
+        // Apart while each is 32 wide or more, then joined down to 24.
+        assertEquals(ScaleRows(11, joined = false), scaleRows(11, 392f))
+        assertEquals(ScaleRows(11, joined = true), scaleRows(11, 391f))
+        assertEquals(ScaleRows(11, joined = true), scaleRows(11, 272f))
+        assertEquals(ScaleRows(5, joined = false), scaleRows(5, 280f))
+        // Narrower still, it wraps with its rows evened out: 6 and 5, never 7 and 4.
+        assertEquals(ScaleRows(6, joined = false), scaleRows(11, 263f))
+        assertEquals(ScaleRows(1, joined = false), scaleRows(3, 20f))
+    }
+
+    @Test
+    fun buttonsStackWhenALabelDoesNotFit() {
+        fun widths(labels: List<Int>, fills: Boolean, room: Int?) =
+            buttonWidths(labels, labels.map { null }, labels.map { fills }, room)?.toList()
+        assertEquals(listOf(100, 80), widths(listOf(100, 80), fills = false, room = 180))
+        assertEquals(null, widths(listOf(100, 80), fills = false, room = 179))
+        // Sharing the row, each needs its label to fit its own share.
+        assertEquals(listOf(101, 100), widths(listOf(100, 80), fills = true, room = 201))
+        assertEquals(null, widths(listOf(120, 40), fills = true, room = 200))
+        // Side by side wherever the width isn't limited.
+        assertEquals(listOf(100, 80), widths(listOf(100, 80), fills = true, room = null))
+        // A fixed width too small for its label.
+        assertEquals(null, buttonWidths(listOf(100), listOf(60), listOf(false), 300))
     }
 
     /** The children of a step's root column, as a checked delivery holds them. */

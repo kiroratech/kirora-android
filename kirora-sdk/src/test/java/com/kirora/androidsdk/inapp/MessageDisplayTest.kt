@@ -351,6 +351,34 @@ internal class MessageDisplayTest {
         display.submitNow()
         assertEquals(1, hooks.types.count { it == "displayed" })
         assertTrue("${hooks.types}", hooks.types.indexOf("displayed") < hooks.types.indexOf("completed"))
+        // It was the last step, so the answer also closed it (correction 23).
+        assertEquals(1, hooks.types.count { it == "completed" })
+        assertEquals("completed", hooks.report("dismissed").get("reason").asString)
+        assertTrue("${hooks.types}", hooks.types.indexOf("completed") < hooks.types.indexOf("dismissed"))
+    }
+
+    @Test
+    fun aMissingAnswerKeepsASubmitFromClosingTheMessage() {
+        val display = display(
+            """
+            [ { "id": "s", "root": { "type": "column", "children": [
+              { "type": "textField", "questionId": "why", "label": "Why?", "required": true },
+              { "type": "button", "id": "send", "text": "Send", "actions": [ { "type": "submit" }, { "type": "dismiss" } ] } ] } } ]
+            """
+        )
+        display.inView(true)
+        scope.advanceTimeBy(400)
+        val send = (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().single()
+        display.activate("send", send.actions)
+        assertEquals("${hooks.types}", 1, hooks.types.count { it == "clicked" })
+        assertTrue("${hooks.types}", hooks.types.none { it == "completed" || it == "dismissed" })
+        assertNull(hooks.outcome)
+
+        display.enter("why", "Too slow")
+        display.activate("send", send.actions)
+        assertEquals("completed", hooks.report("dismissed").get("reason").asString)
+        assertEquals(listOf("completed", "dismissed"), hooks.types.filter { it == "completed" || it == "dismissed" })
+        assertTrue(hooks.outcome!!.closed)
     }
 
     @Test

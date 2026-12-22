@@ -125,11 +125,12 @@ private fun ColumnScope.ChildOfColumn(child: Component, slot: Slot) {
         is Size.Fill -> if (slot.fixedHeight) modifier.weight(1f) else modifier
         is Size.Fit -> modifier
     }
+    if (child.isPlainLink) modifier = modifier.outset(start = slot.align == "stretch" || slot.align == "start", end = slot.align == "end")
     Draw(child, modifier, Slot(inRow = false, align = slot.align, fixedHeight = size.height is Size.Units || (size.height is Size.Fill && slot.fixedHeight)))
 }
 
 @Composable
-private fun RowScope.ChildOfRow(child: Component, slot: Slot, scrolling: Boolean = false, reserve: Int? = null) {
+private fun RowScope.ChildOfRow(child: Component, slot: Slot, first: Boolean, last: Boolean, scrolling: Boolean = false, reserve: Int? = null) {
     val size = sizing(child, inRow = true)
     var modifier: Modifier = Modifier
     modifier = when (val width = size.width) {
@@ -160,6 +161,7 @@ private fun RowScope.ChildOfRow(child: Component, slot: Slot, scrolling: Boolean
         else -> modifier
     }
     modifier = modifier.align(vertical(slot.align))
+    if (child.isPlainLink) modifier = modifier.outset(start = first, end = last)
     Draw(child, modifier, Slot(inRow = true, align = slot.align, fixedHeight = size.height is Size.Units))
 }
 
@@ -169,7 +171,7 @@ private fun horizontal(align: String): Alignment.Horizontal = when (align) {
     else -> Alignment.Start
 }
 
-private fun vertical(align: String): Alignment.Vertical = when (align) {
+internal fun vertical(align: String): Alignment.Vertical = when (align) {
     "center" -> Alignment.CenterVertically
     "end" -> Alignment.Bottom
     else -> Alignment.Top
@@ -185,12 +187,14 @@ private fun lacksIntrinsics(component: Component): Boolean =
         component.childComponents.any { lacksIntrinsics(it) }
 
 /**
- * Draws [component]. [modifier] carries its size and place in its parent; [boxOnFrame] leaves a
+ * Draws [component]. [place] carries its size and place in its parent; [boxOnFrame] leaves a
  * root container's background, border and corners to the message's frame, which extends them
  * behind the close control (format 5.7).
  */
 @Composable
-internal fun Draw(component: Component, modifier: Modifier = Modifier, slot: Slot = Slot.ROOT, boxOnFrame: Boolean = false, footDown: Boolean = false) {
+internal fun Draw(component: Component, place: Modifier = Modifier, slot: Slot = Slot.ROOT, boxOnFrame: Boolean = false, footDown: Boolean = false) {
+    val under = LocalUnderClose.current
+    val modifier = if (under != null && component === under.first && !under.labelOnly) place.then(under.clear) else place
     when (component) {
         is Component.Container -> Container(component, modifier, slot, boxOnFrame, footDown)
         is Component.Stack -> Stack(component, modifier, boxOnFrame)
@@ -232,7 +236,10 @@ private fun Container(container: Component.Container, modifier: Modifier, slot: 
     outer = outer.padding(container.padding)
     val fixed = container.height is Size.Units || (container.height is Size.Fill && slot.fixedHeight)
     val childSlot = Slot(inRow = container.row, align = container.align, fixedHeight = fixed)
-    if (container.row) {
+    if (container.row && container.holdsOnlyButtons && !container.scrollable) {
+        ButtonRow(container, outer)
+    } else if (container.row) {
+        val last = container.children.lastIndex
         val reserve = buttonRowReserve(container)
         // A stretched row is as tall as its tallest child (format 7.4). Stretch only extends rows
         // and columns, and intrinsic sizes don't know a fit button leaves its text room, so a row
@@ -242,12 +249,12 @@ private fun Container(container: Component.Container, modifier: Modifier, slot: 
         if (container.scrollable) {
             // Its children keep their widths and scroll sideways past its end (format 6.16).
             Row(outer.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(container.gap.dp)) {
-                container.children.forEach { ChildOfRow(it, childSlot, scrolling = true) }
+                container.children.forEachIndexed { index, it -> ChildOfRow(it, childSlot, index == 0, index == last, scrolling = true) }
             }
             return
         }
         Row(outer, horizontalArrangement = arrangement(container.justify, container.gap)) {
-            container.children.forEach { ChildOfRow(it, childSlot, reserve = reserve) }
+            container.children.forEachIndexed { index, it -> ChildOfRow(it, childSlot, index == 0, index == last, reserve = reserve) }
         }
     } else {
         // A fullscreen message's words at the top, its last buttons (or else its last block) at the foot.
@@ -342,7 +349,7 @@ private class SpaceBetweenAtLeast(private val gap: androidx.compose.ui.unit.Dp) 
     }
 }
 
-private fun arrangement(justify: String, gap: Int): Arrangement.Horizontal = when (justify) {
+internal fun arrangement(justify: String, gap: Int): Arrangement.Horizontal = when (justify) {
     "center" -> Arrangement.spacedBy(gap.dp, Alignment.CenterHorizontally)
     "end" -> Arrangement.spacedBy(gap.dp, Alignment.End)
     "spaceBetween" -> SpaceBetweenAtLeast(gap.dp)
@@ -623,7 +630,7 @@ private fun MessageButton(button: Component.Button, modifier: Modifier, oneLine:
         .clip(shape)
         .clickable(interaction, indication = null, role = Role.Button) { button.id?.let { display.activate(it, button.actions) } }
         .defaultMinSize(TOUCH, TOUCH)
-    outer = if (padding != null) outer.padding(padding) else outer.padding(horizontal = 16.dp, vertical = 12.dp)
+    outer = if (padding != null) outer.padding(padding) else outer.padding(horizontal = BUTTON_SIDE, vertical = 12.dp)
     Box(outer, contentAlignment = Alignment.Center) {
         // A fit button in a row keeps its label on one line, ending in "…" past the row's width.
         if (oneLine) BasicText(words, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)

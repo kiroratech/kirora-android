@@ -41,6 +41,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.autofill.ContentType
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -95,6 +97,7 @@ private fun QuestionLabel(question: Component.Question) {
     val palette = LocalPalette.current
     val display = LocalDisplay.current
     val style = composeText(question.style, 16, FontWeight.SemiBold, 1.375f, palette.text, palette.theme.fontFamily)
+    val under = LocalUnderClose.current
     // The required mark in the error colour, as the web draws it.
     val words = androidx.compose.ui.text.buildAnnotatedString {
         append(question.label)
@@ -107,7 +110,7 @@ private fun QuestionLabel(question: Component.Question) {
     BasicText(
         words,
         style = style,
-        modifier = Modifier
+        modifier = (if (under?.first === question) under.clear else Modifier)
             .padding(bottom = 6.dp)
             .clearAndSetSemantics {
                 contentDescription = if (question.required) "${question.label}, ${display.words.required}" else question.label
@@ -359,31 +362,50 @@ private fun starPath(size: Float): Path = Path().apply {
 }
 
 /**
- * The options as equal cells at least 44 wide with 4 between, in one row, or where they don't
- * fit, in as few rows as fit, spread evenly: 0 to 10 on a phone is 6 and 5, never 10 and a lone
- * 11th (format 6.8, as the web lays it out).
+ * The options as equal cells on one row, drawn apart, or where that would make them under 32 wide,
+ * joined; only cells that would then be under 24 wide wrap, spread evenly (correction 24).
  */
 @Composable
 private fun Scale(picker: Component.ChoicePicker, chosen: Any?, choose: (Option) -> Unit) {
     val palette = LocalPalette.current
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val gap = 4.dp
-        val columns = scaleColumns(picker.options.size, maxWidth.value)
+        val rows = scaleRows(picker.options.size, maxWidth.value)
+        val gap = if (rows.joined) 0.dp else SCALE_GAP.dp
+        val corner = RoundedCornerShape(palette.theme.borderRadius.dp)
+        val plain = composeText(picker.style, palette.baseSize, FontWeight.Normal, 22f / 16f, palette.text, palette.theme.fontFamily)
+            .copy(textAlign = TextAlign.Center)
+        // Joined cells are narrow: a label too wide for one, as at a large text size, is drawn smaller.
+        val shrink = if (!rows.joined) 1f else remember(picker, plain, maxWidth, density) {
+            val widest = picker.options.maxOf { measurer.measure(it.label, plain, softWrap = false).size.width }
+            with(density) { ((maxWidth / rows.columns - 4.dp).toPx() / widest.coerceAtLeast(1)).coerceAtMost(1f) }
+        }
+        val style = if (shrink < 1f) plain.copy(fontSize = plain.fontSize * shrink) else plain
         Column {
             Column(verticalArrangement = Arrangement.spacedBy(gap)) {
-                picker.options.chunked(columns).forEach { row ->
-                    Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
-                        row.forEach { option ->
+                picker.options.chunked(rows.columns).forEach { row ->
+                    Row(
+                        if (rows.joined) Modifier.clip(corner).border(1.dp, palette.edge, corner) else Modifier,
+                        horizontalArrangement = Arrangement.spacedBy(gap)
+                    ) {
+                        row.forEachIndexed { index, option ->
                             val isSelected = option.value == chosen
-                            val shape = RoundedCornerShape(palette.theme.borderRadius.dp)
-                            val style = composeText(picker.style, palette.baseSize, FontWeight.Normal, 22f / 16f, if (isSelected) palette.buttonText else palette.text, palette.theme.fontFamily)
-                                .copy(textAlign = TextAlign.Center)
+                            val fill = if (isSelected) palette.accent else Color.Transparent
+                            val look = when {
+                                !rows.joined -> Modifier.clip(corner).background(fill, corner)
+                                    .border(1.dp, if (isSelected) palette.accent else palette.edge, corner)
+                                index == 0 -> Modifier.background(fill)
+                                // Joined cells share one line between them.
+                                else -> Modifier.background(fill).drawBehind {
+                                    val x = if (layoutDirection == LayoutDirection.Ltr) 0.5.dp.toPx() else size.width - 0.5.dp.toPx()
+                                    drawLine(palette.edge, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())
+                                }
+                            }
                             Box(
                                 Modifier
                                     .weight(1f)
-                                    .clip(shape)
-                                    .background(if (isSelected) palette.accent else Color.Transparent, shape)
-                                    .border(1.dp, if (isSelected) palette.accent else palette.edge, shape)
+                                    .then(look)
                                     .semantics {
                                         role = Role.RadioButton
                                         selected = isSelected
@@ -391,10 +413,10 @@ private fun Scale(picker: Component.ChoicePicker, chosen: Any?, choose: (Option)
                                     .clickable { choose(option) }
                                     .defaultMinSize(minHeight = TOUCH),
                                 contentAlignment = Alignment.Center
-                            ) { BasicText(option.label, style = style) }
+                            ) { BasicText(option.label, style = if (isSelected) style.copy(color = palette.buttonText) else style, softWrap = !rows.joined) }
                         }
                         // The last row's cells stay the width of the others.
-                        repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                        repeat(rows.columns - row.size) { Spacer(Modifier.weight(1f)) }
                     }
                 }
             }
@@ -409,11 +431,18 @@ private fun Scale(picker: Component.ChoicePicker, chosen: Any?, choose: (Option)
     }
 }
 
-/** How many of a scale's [count] cells go in a row [width] wide: as many as fit, rows evened out. */
-internal fun scaleColumns(count: Int, width: Float): Int {
-    val fit = ((width + 4) / 48).toInt().coerceIn(1, maxOf(1, count))
-    val rows = (count + fit - 1) / fit
-    return (count + rows - 1) / rows
+private const val SCALE_GAP = 4
+
+/** How a scale's cells are laid out: [columns] in a row, [joined] with no gap or drawn apart. */
+internal data class ScaleRows(val columns: Int, val joined: Boolean)
+
+/** The rows for [count] cells in [width]. */
+internal fun scaleRows(count: Int, width: Float): ScaleRows {
+    val apart = ((width + SCALE_GAP) / (32 + SCALE_GAP)).toInt().coerceAtLeast(1)
+    if (count <= apart) return ScaleRows(maxOf(1, count), joined = false)
+    if (width / count >= 24) return ScaleRows(count, joined = true)
+    val rows = (count + apart - 1) / apart
+    return ScaleRows((count + rows - 1) / rows, joined = false)
 }
 
 /** The contract's faces, unhappy to happy: 3 or 5 of them (correction 16). */
