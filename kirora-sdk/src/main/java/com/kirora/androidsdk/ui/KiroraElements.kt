@@ -41,7 +41,10 @@ public var View.kiroraElementId: String?
 
 /** For Java: `KiroraElements.setElementId(view, "checkout-button")`. */
 public object KiroraElements {
-    /** Marks [view] as the element a tooltip points at; null unmarks it. */
+    /**
+     * Marks [view] as the element a tooltip points at; null unmarks it. Setting the same id again
+     * checks at once whether the view is in view, for one that moved without a layout or a scroll.
+     */
     @JvmStatic
     public fun setElementId(view: View, elementId: String?) {
         view.kiroraElementId = elementId

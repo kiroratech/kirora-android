@@ -28,6 +28,7 @@ import com.kirora.androidsdk.model.KiroraInAppAction
 import com.kirora.androidsdk.model.KiroraOptions
 import com.kirora.androidsdk.model.PushPermission
 import com.kirora.androidsdk.ui.InAppElements
+import com.kirora.androidsdk.ui.InAppInboxUi
 import com.kirora.androidsdk.ui.InAppPlacements
 import com.kirora.androidsdk.ui.KiroraElements
 import com.kirora.androidsdk.ui.KiroraInboxButtonView
@@ -120,6 +121,36 @@ internal class IntegrationReviewTest {
         rule.waitForIdle()
         val words = rule.onNodeWithText("Free delivery this week", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue("the words are drawn: $words", words.height > 0f && words.width > 0f)
+    }
+
+    @Test
+    fun theSdksViewsCanBeMeasuredBeforeTheyAreOnScreen() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        InAppPlacements.shown["early_measure"] = inline("early_measure")
+        // Someone signed in, as the button draws nothing otherwise.
+        InAppInboxUi.view.value = InboxView(InboxView.EMPTY.state, null)
+        val views = listOf(
+            KiroraPlacementView(activity).apply { placementId = "early_measure" },
+            KiroraInboxButtonView(activity),
+            com.kirora.androidsdk.ui.KiroraInboxView(activity)
+        )
+        val box = android.widget.LinearLayout(activity).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        val width = View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY)
+        val height = View.MeasureSpec.makeMeasureSpec(200, View.MeasureSpec.AT_MOST)
+        views.forEach {
+            it.measure(width, height)
+            it.layout(0, 0, it.measuredWidth, it.measuredHeight)
+            assertEquals(300 to 0, it.width to it.height)
+            box.addView(it, ViewGroup.LayoutParams(300, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        activity.setContentView(box)
+        try {
+            repeat(3) { rule.waitForIdle(); ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS) }
+            views.forEach { assertTrue("${it.javaClass.simpleName} has its size once on screen", it.height > 0) }
+        } finally {
+            InAppInboxUi.view.value = InboxView.EMPTY
+            box.removeAllViews()
+        }
     }
 
     /** As React Native and Flutter lay out: children get exact sizes, and are never asked for theirs. */

@@ -54,9 +54,16 @@ public class KiroraInboxView @JvmOverloads constructor(
         addView(ComposeView(context).apply { setContent { KiroraInbox() } }, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // Compose can't draw off the window, and would crash the app. No size until it's there.
+        if (isAttachedToWindow) super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        else setMeasuredDimension(resolveSize(0, widthMeasureSpec), resolveSize(0, heightMeasureSpec))
+    }
+
     override fun onAttachedToWindow() {
         InAppViewOwners.ensure(this)
         super.onAttachedToWindow()
+        requestLayout()
     }
 }
 

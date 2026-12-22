@@ -214,11 +214,18 @@ public class KiroraPlacementView @JvmOverloads constructor(
         )
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        // Compose can't draw off the window, and would crash the app. No size until it's there.
+        if (isAttachedToWindow) super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        else setMeasuredDimension(resolveSize(0, widthMeasureSpec), resolveSize(0, heightMeasureSpec))
+    }
+
     override fun onAttachedToWindow() {
         // A screen without Compose's owners (FlutterActivity, a plain Activity) gets the SDK's own.
         InAppViewOwners.ensure(this)
         super.onAttachedToWindow()
-        // What changed while it was off the window asked for a layout that never came.
+        // It may have been measured off the window, or changed there with no layout to follow.
+        requestLayout()
         fitSoon()
     }
 }
