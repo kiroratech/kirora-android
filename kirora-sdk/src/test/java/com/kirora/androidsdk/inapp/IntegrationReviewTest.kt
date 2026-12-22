@@ -32,6 +32,7 @@ import com.kirora.androidsdk.ui.InAppInboxUi
 import com.kirora.androidsdk.ui.InAppPlacements
 import com.kirora.androidsdk.ui.KiroraElements
 import com.kirora.androidsdk.ui.KiroraInboxButtonView
+import com.kirora.androidsdk.ui.KiroraInboxView
 import com.kirora.androidsdk.ui.KiroraPlacementView
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -123,6 +124,12 @@ internal class IntegrationReviewTest {
         assertTrue("the words are drawn: $words", words.height > 0f && words.width > 0f)
     }
 
+    /** Far enough for the next frames, which draw what changed. */
+    private fun settle() = repeat(3) {
+        rule.waitForIdle()
+        ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS)
+    }
+
     @Test
     fun theSdksViewsCanBeMeasuredBeforeTheyAreOnScreen() {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
@@ -132,7 +139,7 @@ internal class IntegrationReviewTest {
         val views = listOf(
             KiroraPlacementView(activity).apply { placementId = "early_measure" },
             KiroraInboxButtonView(activity),
-            com.kirora.androidsdk.ui.KiroraInboxView(activity)
+            KiroraInboxView(activity)
         )
         val box = android.widget.LinearLayout(activity).apply { orientation = android.widget.LinearLayout.VERTICAL }
         val width = View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY)
@@ -145,7 +152,7 @@ internal class IntegrationReviewTest {
         }
         activity.setContentView(box)
         try {
-            repeat(3) { rule.waitForIdle(); ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS) }
+            settle()
             views.forEach { assertTrue("${it.javaClass.simpleName} has its size once on screen", it.height > 0) }
         } finally {
             InAppInboxUi.view.value = InboxView.EMPTY
@@ -178,8 +185,6 @@ internal class IntegrationReviewTest {
             onHeightChange = { heights.add(it) }
         }
         box.addView(placement)
-        // Far enough for the next frames, which draw what changed.
-        fun settle() = repeat(3) { rule.waitForIdle(); ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS) }
         try {
             box.place(placement, 300, 0)
             settle()

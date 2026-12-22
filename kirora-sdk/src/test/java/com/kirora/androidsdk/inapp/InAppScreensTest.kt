@@ -184,10 +184,11 @@ internal class InAppScreensTest {
         com.kirora.androidsdk.ui.InAppElements.screen = java.lang.ref.WeakReference(activity.window.decorView)
         ShadowLooper.idleMainLooper()
         assertNull(com.kirora.androidsdk.ui.InAppElements.bounds("below"))
-        assertTrue(com.kirora.androidsdk.ui.InAppElements.scrollTo("below"))
+        assertTrue(com.kirora.androidsdk.ui.InAppElements.isMarked("below"))
+        com.kirora.androidsdk.ui.InAppElements.scrollTo("below")
         ShadowLooper.idleMainLooper()
         assertTrue("scrolled ${scroll.scrollY}", scroll.scrollY > 0)
-        assertEquals(false, com.kirora.androidsdk.ui.InAppElements.scrollTo("nowhere"))
+        assertEquals(false, com.kirora.androidsdk.ui.InAppElements.isMarked("nowhere"))
     }
 
     @Test

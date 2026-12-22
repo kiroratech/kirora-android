@@ -210,7 +210,7 @@ internal class InAppScreens(
         if (stepId == delivery.message.steps.first().id) return null
         val since = kept.elementSince ?: elapsed().also {
             kept.elementSince = it
-            scrollToElement(delivery, stepId, kept)
+            scrollToElement(delivery, stepId, kept, since = it)
         }
         val left = ELEMENT_WAIT_MS - (elapsed() - since)
         if (left > 0) return left
@@ -228,19 +228,20 @@ internal class InAppScreens(
         return null
     }
 
-    /** While [kept] waits for its element: scrolls to it as soon as it's there, as it may be further down (format 5.5). */
-    private fun scrollToElement(delivery: InAppDelivery, stepId: String, kept: Kept) {
+    /**
+     * During the wait for its element that [kept] began at [since]: scrolls to it as soon as it's
+     * there, as it may be further down (format 5.5).
+     */
+    private fun scrollToElement(delivery: InAppDelivery, stepId: String, kept: Kept, since: Long) {
         val element = elementOf(delivery, stepId) ?: return
+        fun waiting() = kept.elementSince == since && this.kept[delivery.messageId] === kept
         main.launch {
-            while (kept.elementSince != null && this@InAppScreens.kept[delivery.messageId] === kept) {
-                if (InAppElements.isMarked(element)) {
-                    val scroller = client.wrapperElementScroller
-                    if (scroller == null || !askWrapper(scroller, element)) InAppElements.scrollTo(element)
-                    InAppElements.refreshSoon()
-                    return@launch
-                }
-                delay(200)
-            }
+            while (waiting() && !InAppElements.isMarked(element)) delay(200)
+            if (!waiting()) return@launch
+            val scrolled = client.wrapperElementScroller?.let { askWrapper(it, element) } ?: false
+            // The user may have moved on while the wrapper answered.
+            if (!scrolled && waiting()) InAppElements.scrollTo(element)
+            InAppElements.refreshSoon()
         }
     }
 

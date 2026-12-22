@@ -154,7 +154,6 @@ public class KiroraPlacementView @JvmOverloads constructor(
             field = value
             toldHeight = null
             requestLayout()
-            fitSoon()
         }
 
     private var toldHeight: Int? = null
@@ -226,7 +225,6 @@ public class KiroraPlacementView @JvmOverloads constructor(
         super.onAttachedToWindow()
         // It may have been measured off the window, or changed there with no layout to follow.
         requestLayout()
-        fitSoon()
     }
 }
 

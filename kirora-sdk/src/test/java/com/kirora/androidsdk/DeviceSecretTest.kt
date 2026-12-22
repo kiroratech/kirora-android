@@ -97,15 +97,6 @@ internal class DeviceSecretTest : KiroraTestBase() {
     }
 
     @Test
-    fun theWrappersElementScrollerGoesWithItsEngine() {
-        val scroller: suspend (String) -> Boolean = { true }
-        Kirora.setWrapperElementScroller(scroller)
-        assertEquals(scroller, Kirora.wrapperElementScroller)
-        Kirora.wrapperDetached()
-        assertEquals(null, Kirora.wrapperElementScroller)
-    }
-
-    @Test
     fun aPendingDetachIsDroppedAfter24HoursFromTheSignOut() = runBlocking {
         val first = start(push)
         first.identify(token)

@@ -98,19 +98,18 @@ internal object InAppElements {
     }
 
     /** Whether [elementId] is marked in the window in front, in view or not, even while its view is hidden. */
-    fun isMarked(elementId: String): Boolean =
-        composed.entries.any { it.value.first == elementId && onScreen(it.key.view) } ||
-            views.entries.toList().any { (view, id) -> id == elementId && onScreen(view) }
+    fun isMarked(elementId: String): Boolean = markedNode(elementId) != null || markedView(elementId) != null
 
-    /** Scrolls the screen in front to [elementId], if it's there but out of view. False when it isn't there. */
-    fun scrollTo(elementId: String): Boolean {
-        composed.entries.firstOrNull { it.value.first == elementId && onScreen(it.key.view) }?.let { (node, _) ->
-            node.scrollIntoView()
-            return true
-        }
-        val view = views.entries.toList().firstOrNull { (view, id) -> id == elementId && onScreen(view) }?.key ?: return false
-        view.requestRectangleOnScreen(Rect(0, 0, view.width, view.height), false)
-        return true
+    private fun markedNode(elementId: String): KiroraElementNode? =
+        composed.entries.firstOrNull { it.value.first == elementId && onScreen(it.key.view) }?.key
+
+    private fun markedView(elementId: String): View? =
+        views.entries.toList().firstOrNull { (view, id) -> id == elementId && onScreen(view) }?.key
+
+    /** Scrolls the screen in front to [elementId], if it's there but out of view. */
+    fun scrollTo(elementId: String) {
+        markedNode(elementId)?.let { return it.scrollIntoView() }
+        markedView(elementId)?.let { it.requestRectangleOnScreen(Rect(0, 0, it.width, it.height), false) }
     }
 
     /** Where a composable shows in its window, or null while it isn't on screen. */

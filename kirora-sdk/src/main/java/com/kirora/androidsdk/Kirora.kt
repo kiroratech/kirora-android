@@ -2028,7 +2028,6 @@ public class Kirora internal constructor(
         @Volatile
         internal var wrapperElementScroller: (suspend (String) -> Boolean)? = null
 
-
         /** True when the push data carries `kirora: "true"`: a Kirora push. */
         public fun isKiroraPush(data: Map<String, String>): Boolean = KiroraPushDisplay.isKiroraPush(data)
 
