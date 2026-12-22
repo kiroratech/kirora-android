@@ -511,8 +511,9 @@ internal class KiroraPushManager(
             KiroraLogger.d("Detached this device from the signed-out user.")
             return
         }
-        // A network error (status 0), 429 or 5xx is worth repeating; 401, 403, 404 or any other refusal is not.
-        if (error.status != 0 && !error.retryable) {
+        // A network error (status 0), 429 or 5xx is worth repeating, and so is a refusal without
+        // Kirora's own code: a Wi-Fi sign-in page or a proxy answered. Kirora's own refusal is final.
+        if (error.status != 0 && !error.retryable && error.code != null) {
             finish(cleanup)
             KiroraLogger.e("Couldn't detach this device from the signed-out user: HTTP ${error.status}")
             return

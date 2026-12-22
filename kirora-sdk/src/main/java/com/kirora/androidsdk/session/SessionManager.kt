@@ -1,13 +1,12 @@
 package com.kirora.androidsdk.session
 
-import android.os.Handler
-import android.os.Looper
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import com.kirora.androidsdk.utils.AppLifecycle
 import com.kirora.androidsdk.utils.KiroraLogger
 import com.kirora.androidsdk.utils.KiroraPreferences
+import com.kirora.androidsdk.utils.runOnMain
 import java.util.UUID
 
 /**
@@ -259,16 +258,7 @@ internal class SessionManager(
         }
     }
 
-    private fun runOnMain(block: () -> Unit) {
-        val run = {
-            try {
-                block()
-            } catch (e: Throwable) {
-                KiroraLogger.w("Could not update the process lifecycle observer", e)
-            }
-        }
-        if (Looper.myLooper() == Looper.getMainLooper()) run() else Handler(Looper.getMainLooper()).post { run() }
-    }
+    private fun runOnMain(block: () -> Unit) = runOnMain("Could not update the process lifecycle observer", block)
 
     override fun onStart(owner: LifecycleOwner) {
         if (stopped) return

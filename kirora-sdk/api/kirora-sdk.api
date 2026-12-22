@@ -1,16 +1,29 @@
 public final class com/kirora/androidsdk/Kirora {
+	public static final field $stable I
 	public static final field Companion Lcom/kirora/androidsdk/Kirora$Companion;
 	public fun <init> (Landroid/content/Context;Lcom/kirora/androidsdk/model/KiroraOptions;)V
 	public final fun addForegroundNotificationListener (Lkotlin/jvm/functions/Function1;)V
+	public final fun addInAppListener (Lkotlin/jvm/functions/Function1;)V
+	public final fun addInboxListener (Lkotlin/jvm/functions/Function1;)V
 	public final fun addNotificationClickListener (Lkotlin/jvm/functions/Function1;)V
 	public final fun awaitReady (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun clearQueue ()V
+	public final fun closeInbox ()V
+	public final fun deleteInboxMessage (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun deleteInboxMessageAsync (Ljava/lang/String;)V
+	public final fun deleteInboxMessageAsync (Ljava/lang/String;Lkotlin/jvm/functions/Function1;)V
+	public static synthetic fun deleteInboxMessageAsync$default (Lcom/kirora/androidsdk/Kirora;Ljava/lang/String;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public final fun destroy ()V
+	public final fun fetchNextInboxPage (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun fetchNextInboxPageAsync ()V
+	public final fun fetchNextInboxPageAsync (Lkotlin/jvm/functions/Function1;)V
+	public static synthetic fun fetchNextInboxPageAsync$default (Lcom/kirora/androidsdk/Kirora;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public final fun flush (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun flushAsync ()V
 	public final fun flushAsync (Lkotlin/jvm/functions/Function0;)V
 	public static synthetic fun flushAsync$default (Lcom/kirora/androidsdk/Kirora;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
 	public final fun getDeviceId ()Ljava/lang/String;
+	public final fun getInboxMessages ()Ljava/util/List;
 	public final fun getOptions ()Lcom/kirora/androidsdk/model/KiroraOptions;
 	public final fun getPushConsent ()Z
 	public final fun getPushStatus (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -40,14 +53,31 @@ public final class com/kirora/androidsdk/Kirora {
 	public final fun logoutAsync ()V
 	public final fun logoutAsync (Lkotlin/jvm/functions/Function0;)V
 	public static synthetic fun logoutAsync$default (Lcom/kirora/androidsdk/Kirora;Lkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
+	public final fun markAllInboxMessagesRead (Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun markAllInboxMessagesReadAsync ()V
+	public final fun markAllInboxMessagesReadAsync (Lkotlin/jvm/functions/Function1;)V
+	public static synthetic fun markAllInboxMessagesReadAsync$default (Lcom/kirora/androidsdk/Kirora;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
+	public final fun markInboxMessageRead (Ljava/lang/String;ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun markInboxMessageReadAsync (Ljava/lang/String;Z)V
+	public final fun markInboxMessageReadAsync (Ljava/lang/String;ZLkotlin/jvm/functions/Function1;)V
+	public static synthetic fun markInboxMessageReadAsync$default (Lcom/kirora/androidsdk/Kirora;Ljava/lang/String;ZLkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public final fun onNewPushToken (Ljava/lang/String;)V
 	public final fun onPushMessageReceived (Ljava/util/Map;)Z
 	public final fun onPushRegistered (Ljava/lang/String;)V
+	public final fun openInbox ()V
+	public final fun openInboxMessage (Ljava/lang/String;)V
+	public final fun openInboxMessage (Ljava/lang/String;Lcom/kirora/androidsdk/model/KiroraInboxButtonType;)V
+	public static synthetic fun openInboxMessage$default (Lcom/kirora/androidsdk/Kirora;Ljava/lang/String;Lcom/kirora/androidsdk/model/KiroraInboxButtonType;ILjava/lang/Object;)V
+	public final fun pauseInApp ()V
 	public final fun removeForegroundNotificationListener (Lkotlin/jvm/functions/Function1;)V
+	public final fun removeInAppListener (Lkotlin/jvm/functions/Function1;)V
+	public final fun removeInboxListener (Lkotlin/jvm/functions/Function1;)V
 	public final fun removeNotificationClickListener (Lkotlin/jvm/functions/Function1;)V
 	public final fun requestPushPermission (Landroid/content/Context;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun requestPushPermission (Landroid/content/Context;Lkotlin/jvm/functions/Function1;)V
+	public final fun resumeInApp ()V
 	public static final fun setForegroundNotificationHandler (Lkotlin/jvm/functions/Function1;)V
+	public final fun setInboxTheme (Lcom/kirora/androidsdk/model/KiroraInboxTheme;)V
 	public final fun setPushConsent (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun setPushConsentAsync (Z)V
 	public final fun setPushConsentAsync (ZLkotlin/jvm/functions/Function1;)V
@@ -59,6 +89,10 @@ public final class com/kirora/androidsdk/Kirora {
 	public final fun setTrackingConsent (Z)V
 	public static final fun setWrapperCallbacks (Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;)V
 	public static final fun setWrapperSdk (Ljava/lang/String;Ljava/lang/String;)Z
+	public final fun showMessage (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
+	public final fun showMessageAsync (Ljava/lang/String;)V
+	public final fun showMessageAsync (Ljava/lang/String;Lkotlin/jvm/functions/Function1;)V
+	public static synthetic fun showMessageAsync$default (Lcom/kirora/androidsdk/Kirora;Ljava/lang/String;Lkotlin/jvm/functions/Function1;ILjava/lang/Object;)V
 	public final fun track (Ljava/lang/String;)V
 	public final fun track (Ljava/lang/String;Ljava/util/Map;)V
 	public static synthetic fun track$default (Lcom/kirora/androidsdk/Kirora;Ljava/lang/String;Ljava/util/Map;ILjava/lang/Object;)V
@@ -91,6 +125,7 @@ public final class com/kirora/androidsdk/model/AuthFailureReason : java/lang/Enu
 }
 
 public final class com/kirora/androidsdk/model/BeforeSendEvent {
+	public static final field $stable I
 	public fun <init> (Ljava/lang/String;Ljava/util/Map;Ljava/util/Map;)V
 	public final fun copy ()Lcom/kirora/androidsdk/model/BeforeSendEvent;
 	public final fun copy (Ljava/util/Map;)Lcom/kirora/androidsdk/model/BeforeSendEvent;
@@ -102,6 +137,7 @@ public final class com/kirora/androidsdk/model/BeforeSendEvent {
 }
 
 public final class com/kirora/androidsdk/model/KiroraApiError : com/kirora/androidsdk/model/KiroraError {
+	public static final field $stable I
 	public fun <init> (ILjava/lang/String;Ljava/lang/String;Ljava/lang/Long;)V
 	public synthetic fun <init> (ILjava/lang/String;Ljava/lang/String;Ljava/lang/Long;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getCode ()Ljava/lang/String;
@@ -111,11 +147,159 @@ public final class com/kirora/androidsdk/model/KiroraApiError : com/kirora/andro
 }
 
 public class com/kirora/androidsdk/model/KiroraError : java/lang/Exception {
+	public static final field $stable I
 	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 }
 
+public final class com/kirora/androidsdk/model/KiroraInAppAction {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V
+	public final fun getAction ()Ljava/lang/String;
+	public final fun getDispatchId ()Ljava/lang/String;
+	public final fun getMessageId ()Ljava/lang/String;
+	public final fun getValue ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInAppEvent {
+	public static final field $stable I
+	public final fun getComponentId ()Ljava/lang/String;
+	public final fun getDispatchId ()Ljava/lang/String;
+	public final fun getExtras ()Ljava/util/Map;
+	public final fun getMessageId ()Ljava/lang/String;
+	public final fun getReason ()Ljava/lang/String;
+	public final fun getType ()Lcom/kirora/androidsdk/model/KiroraInAppEventType;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInAppEventType : java/lang/Enum {
+	public static final field CLICKED Lcom/kirora/androidsdk/model/KiroraInAppEventType;
+	public static final field DISMISSED Lcom/kirora/androidsdk/model/KiroraInAppEventType;
+	public static final field FAILED Lcom/kirora/androidsdk/model/KiroraInAppEventType;
+	public static final field SHOWN Lcom/kirora/androidsdk/model/KiroraInAppEventType;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInAppEventType;
+	public static fun values ()[Lcom/kirora/androidsdk/model/KiroraInAppEventType;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInAppOptions {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Z)V
+	public fun <init> (ZZ)V
+	public synthetic fun <init> (ZZILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getEnabled ()Z
+	public final fun getStartPaused ()Z
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxButtonType : java/lang/Enum {
+	public static final field PRIMARY Lcom/kirora/androidsdk/model/KiroraInboxButtonType;
+	public static final field SECONDARY Lcom/kirora/androidsdk/model/KiroraInboxButtonType;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxButtonType;
+	public static fun values ()[Lcom/kirora/androidsdk/model/KiroraInboxButtonType;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxMessage {
+	public static final field $stable I
+	public final fun getActionUrl ()Ljava/lang/String;
+	public final fun getBody ()Ljava/lang/String;
+	public final fun getButtons ()Ljava/util/List;
+	public final fun getDeletable ()Z
+	public final fun getDispatchId ()Ljava/lang/String;
+	public final fun getIconBackgroundColor ()Ljava/lang/String;
+	public final fun getIconColor ()Ljava/lang/String;
+	public final fun getIconUrl ()Ljava/lang/String;
+	public final fun getImageUrl ()Ljava/lang/String;
+	public final fun getLanguage ()Ljava/lang/String;
+	public final fun getMessageId ()Ljava/lang/String;
+	public final fun getRead ()Z
+	public final fun getSentAt ()J
+	public final fun getTitle ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxMessage$Button {
+	public static final field $stable I
+	public final fun getTitle ()Ljava/lang/String;
+	public final fun getUrl ()Ljava/lang/String;
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxState {
+	public static final field $stable I
+	public final fun getHasMore ()Z
+	public final fun getMessages ()Ljava/util/List;
+	public final fun getUnreadCount ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxTheme {
+	public static final field $stable I
+	public fun <init> ()V
+	public fun <init> (Ljava/util/Map;)V
+	public fun <init> (Ljava/util/Map;Ljava/lang/String;)V
+	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;)V
+	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;)V
+	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;)V
+	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;)V
+	public synthetic fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getBaseFontSize ()Ljava/lang/Integer;
+	public final fun getBorderRadius ()Ljava/lang/Integer;
+	public final fun getColors ()Ljava/util/Map;
+	public final fun getFontFamily ()Ljava/lang/String;
+	public final fun getMode ()Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
+	public final fun getShadow ()Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxTheme$Builder {
+	public static final field $stable I
+	public fun <init> ()V
+	public final fun baseFontSize (Ljava/lang/Integer;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
+	public final fun borderRadius (Ljava/lang/Integer;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
+	public final fun build ()Lcom/kirora/androidsdk/model/KiroraInboxTheme;
+	public final fun color (Ljava/lang/String;Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
+	public final fun color (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
+	public final fun fontFamily (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
+	public final fun mode (Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
+	public final fun shadow (Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxTheme$Color {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;)V
+	public fun <init> (Ljava/lang/String;Ljava/lang/String;)V
+	public fun equals (Ljava/lang/Object;)Z
+	public final fun getDark ()Ljava/lang/String;
+	public final fun getLight ()Ljava/lang/String;
+	public fun hashCode ()I
+	public fun toString ()Ljava/lang/String;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxTheme$Mode : java/lang/Enum {
+	public static final field DARK Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
+	public static final field LIGHT Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
+	public static final field SYSTEM Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
+	public static fun values ()[Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
+}
+
+public final class com/kirora/androidsdk/model/KiroraInboxTheme$Shadow : java/lang/Enum {
+	public static final field LARGE Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;
+	public static final field NONE Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;
+	public static final field SMALL Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;
+	public static fun values ()[Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;
+}
+
 public final class com/kirora/androidsdk/model/KiroraOptions {
+	public static final field $stable I
 	public fun <init> (Ljava/lang/String;)V
 	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;)V
 	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;)V
@@ -128,11 +312,18 @@ public final class com/kirora/androidsdk/model/KiroraOptions {
 	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
 	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
 	public synthetic fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraInAppOptions;ZLkotlin/jvm/functions/Function1;Ljava/util/Set;Lcom/kirora/androidsdk/model/KiroraInboxTheme;)V
+	public synthetic fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraInAppOptions;ZLkotlin/jvm/functions/Function1;Ljava/util/Set;Lcom/kirora/androidsdk/model/KiroraInboxTheme;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getAllowCustomHtml ()Z
 	public final fun getApiUrl ()Ljava/lang/String;
 	public final fun getBeforeSend ()Lkotlin/jvm/functions/Function1;
 	public final fun getClientKey ()Ljava/lang/String;
 	public final fun getFetchUserToken ()Lkotlin/jvm/functions/Function1;
 	public final fun getHandleDeepLink ()Lkotlin/jvm/functions/Function1;
+	public final fun getHandleInAppAction ()Lkotlin/jvm/functions/Function1;
+	public final fun getInApp ()Lcom/kirora/androidsdk/model/KiroraInAppOptions;
+	public final fun getInboxTheme ()Lcom/kirora/androidsdk/model/KiroraInboxTheme;
+	public final fun getLinkSchemes ()Ljava/util/Set;
 	public final fun getLogLevel ()Lcom/kirora/androidsdk/model/LogLevel;
 	public final fun getOnAuthenticationFailed ()Lkotlin/jvm/functions/Function1;
 	public final fun getPush ()Lcom/kirora/androidsdk/model/KiroraPushOptions;
@@ -141,7 +332,29 @@ public final class com/kirora/androidsdk/model/KiroraOptions {
 	public final fun getTrackSessions ()Z
 }
 
+public final class com/kirora/androidsdk/model/KiroraOptions$Builder {
+	public static final field $stable I
+	public fun <init> (Ljava/lang/String;)V
+	public final fun allowCustomHtml (Z)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun apiUrl (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun beforeSend (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun build ()Lcom/kirora/androidsdk/model/KiroraOptions;
+	public final fun fetchUserToken (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun handleDeepLink (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun handleInAppAction (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun inApp (Lcom/kirora/androidsdk/model/KiroraInAppOptions;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun inboxTheme (Lcom/kirora/androidsdk/model/KiroraInboxTheme;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun linkSchemes (Ljava/util/Set;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun logLevel (Lcom/kirora/androidsdk/model/LogLevel;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun onAuthenticationFailed (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun push (Lcom/kirora/androidsdk/model/KiroraPushOptions;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun requireTrackingConsent (Z)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun trackAppLifecycle (Z)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+	public final fun trackSessions (Z)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
+}
+
 public final class com/kirora/androidsdk/model/KiroraPushOptions {
+	public static final field $stable I
 	public fun <init> ()V
 	public fun <init> (Ljava/lang/String;)V
 	public fun <init> (Ljava/lang/String;Ljava/lang/Integer;)V
@@ -161,6 +374,7 @@ public final class com/kirora/androidsdk/model/KiroraPushOptions {
 }
 
 public final class com/kirora/androidsdk/model/KiroraState {
+	public static final field $stable I
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getDeviceId ()Ljava/lang/String;
 	public final fun getPushConsent ()Z
@@ -207,6 +421,7 @@ public final class com/kirora/androidsdk/model/PushStatus : java/lang/Enum {
 }
 
 public final class com/kirora/androidsdk/model/UserTokenError : com/kirora/androidsdk/model/KiroraError {
+	public static final field $stable I
 	public fun <init> (Ljava/lang/String;Ljava/lang/Throwable;)V
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/Throwable;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 }
@@ -221,5 +436,56 @@ public abstract interface class com/kirora/androidsdk/push/KiroraPushBridge {
 public final class com/kirora/androidsdk/push/KiroraPushBridge$DefaultImpls {
 	public static fun fetchInstallationId (Lcom/kirora/androidsdk/push/KiroraPushBridge;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public static fun registersByInstallationId (Lcom/kirora/androidsdk/push/KiroraPushBridge;Landroid/content/Context;)Z
+}
+
+public final class com/kirora/androidsdk/ui/KiroraElementViews {
+	public static final fun getKiroraElementId (Landroid/view/View;)Ljava/lang/String;
+	public static final fun kiroraElement (Landroidx/compose/ui/Modifier;Ljava/lang/String;)Landroidx/compose/ui/Modifier;
+	public static final fun setKiroraElementId (Landroid/view/View;Ljava/lang/String;)V
+}
+
+public final class com/kirora/androidsdk/ui/KiroraElements {
+	public static final field $stable I
+	public static final field INSTANCE Lcom/kirora/androidsdk/ui/KiroraElements;
+	public static final fun getElementId (Landroid/view/View;)Ljava/lang/String;
+	public static final fun setElementId (Landroid/view/View;Ljava/lang/String;)V
+}
+
+public final class com/kirora/androidsdk/ui/KiroraInboxButtonKt {
+	public static final fun KiroraInboxButton (Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class com/kirora/androidsdk/ui/KiroraInboxButtonView : android/widget/FrameLayout {
+	public static final field $stable I
+	public fun <init> (Landroid/content/Context;)V
+	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;)V
+	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;I)V
+	public synthetic fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+}
+
+public final class com/kirora/androidsdk/ui/KiroraInboxKt {
+	public static final fun KiroraInbox (Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class com/kirora/androidsdk/ui/KiroraInboxView : android/widget/FrameLayout {
+	public static final field $stable I
+	public fun <init> (Landroid/content/Context;)V
+	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;)V
+	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;I)V
+	public synthetic fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+}
+
+public final class com/kirora/androidsdk/ui/KiroraPlacementKt {
+	public static final fun KiroraPlacement (Ljava/lang/String;Landroidx/compose/ui/Modifier;Landroidx/compose/runtime/Composer;II)V
+}
+
+public final class com/kirora/androidsdk/ui/KiroraPlacementView : android/widget/FrameLayout {
+	public static final field $stable I
+	public fun <init> (Landroid/content/Context;)V
+	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;)V
+	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;I)V
+	public synthetic fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getPlacementId ()Ljava/lang/String;
+	public final fun setPlacementId (Ljava/lang/String;)V
 }
 

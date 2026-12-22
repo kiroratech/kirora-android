@@ -66,6 +66,22 @@ internal class DeviceSecretTest : KiroraTestBase() {
     }
 
     @Test
+    fun aRefusalThatIsNotKirorasIsRetried() = runBlocking {
+        val first = start(push)
+        first.identify(token)
+        // A Wi-Fi sign-in page answers in Kirora's place.
+        fake.deleteResponder = { FakeKiroraApiService.errorWithBody(403, "<html>Sign in to the Wi-Fi</html>") }
+        first.logout()
+        assertEquals(1, fake.deviceDeletions.size)
+        first.destroy()
+
+        fake.deleteResponder = null
+        start(push, clearQueue = false)
+        waitUntil(message = "the retry") { fake.deviceDeletions.size == 2 }
+        assertEquals("Device $secret", fake.deviceDeletions.last().second)
+    }
+
+    @Test
     fun aPendingDetachIsDroppedAfter24HoursFromTheSignOut() = runBlocking {
         val first = start(push)
         first.identify(token)

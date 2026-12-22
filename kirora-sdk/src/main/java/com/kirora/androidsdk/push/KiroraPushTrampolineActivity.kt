@@ -10,14 +10,14 @@ import android.os.Bundle
 import androidx.core.app.NotificationManagerCompat
 import com.kirora.androidsdk.Kirora
 import com.kirora.androidsdk.utils.KiroraLogger
+import com.kirora.androidsdk.utils.askWrapper
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
-import java.util.UUID
 
 /**
  * Transparent Activity that is the destination of a notification and of its buttons (no service
@@ -151,16 +151,7 @@ internal class KiroraPushTrampolineActivity : Activity() {
             val wrapper = Kirora.wrapperDeepLinkHandler
             if (Kirora.active?.options?.handleDeepLink == null && wrapper != null && openable(actionUrl)) {
                 // Asked across the wrapper's async bridge, for 1.5 seconds at most.
-                val handled = withTimeoutOrNull(Kirora.WRAPPER_ANSWER_MS) {
-                    try {
-                        wrapper(actionUrl)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        KiroraLogger.e("Error in the wrapper's deep link handler", e)
-                        false
-                    }
-                } ?: false
+                val handled = askWrapper(wrapper, actionUrl)
                 when {
                     // The app routed it, perhaps with no screen showing: bring it forward.
                     handled -> bringAppForward(this)
@@ -217,7 +208,9 @@ internal class KiroraPushTrampolineActivity : Activity() {
                 KiroraLogger.w("The notification's link scheme is not in allowedLinkSchemes; opening the app instead.")
                 return false
             }
-            val view = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            // Browsable only, as for a link from a web page: never a screen the app keeps internal.
+            val view = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val own = Intent(view).setPackage(packageName)
             try {
                 if (own.resolveActivity(packageManager) != null) {

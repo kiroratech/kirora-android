@@ -12,11 +12,8 @@ import android.graphics.BitmapFactory
 import android.graphics.drawable.AdaptiveIconDrawable
 import android.net.Uri
 import android.os.Build
-import android.os.SystemClock
 import android.os.Looper
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
+import android.os.SystemClock
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -26,9 +23,13 @@ import com.kirora.androidsdk.Kirora
 import com.kirora.androidsdk.model.KiroraPushOptions
 import com.kirora.androidsdk.utils.AppLifecycle
 import com.kirora.androidsdk.utils.KiroraLogger
+import com.kirora.androidsdk.utils.WRAPPER_ANSWER_MS
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** How a notification looks: from the app's [KiroraPushOptions], kept on the device so a push can be drawn before the app has set Kirora up. */
 internal data class PushDisplayConfig(
@@ -112,7 +113,7 @@ internal object KiroraPushDisplay {
         val hook = Kirora.wrapperForegroundHandler ?: return true
         if (Looper.myLooper() == Looper.getMainLooper()) return true
         return runBlocking {
-            withTimeoutOrNull(Kirora.WRAPPER_ANSWER_MS) {
+            withTimeoutOrNull(WRAPPER_ANSWER_MS) {
                 try {
                     hook(data)
                 } catch (e: CancellationException) {

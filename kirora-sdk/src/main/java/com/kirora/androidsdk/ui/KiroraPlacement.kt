@@ -1,0 +1,240 @@
+package com.kirora.androidsdk.ui
+
+import android.content.Context
+import android.graphics.Rect
+import android.util.AttributeSet
+import android.view.View
+import android.view.ViewTreeObserver
+import android.widget.FrameLayout
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import com.kirora.androidsdk.inapp.MessageDisplay
+import com.kirora.androidsdk.inapp.ui.MessageFrame
+import com.kirora.androidsdk.inapp.ui.onceLoaded
+import io.kirora.sdk.R
+
+/**
+ * Where an inline in-app message with this [placementId] is drawn, in the app's own layout.
+ * It takes no space while no message is there.
+ */
+@Composable
+public fun KiroraPlacement(placementId: String, modifier: Modifier = Modifier) {
+    val activity = LocalContext.current.activity()
+    DisposableEffect(placementId) {
+        InAppPlacements.attached(placementId)
+        onDispose { InAppPlacements.detached(placementId, recreating = activity?.isChangingConfigurations == true) }
+    }
+    val display = InAppPlacements.shown[placementId] ?: return
+    val view = LocalView.current
+    val watch = remember(display) { InViewWatch(display, view) }
+    DisposableEffect(watch) {
+        watch.start()
+        onDispose { watch.stop() }
+    }
+    val placed = modifier
+        .fillMaxWidth()
+        .onGloballyPositioned { coordinates ->
+            watch.coordinates = coordinates
+            watch.check()
+        }
+    Guarded("in-app message", placed, failed = { display.takeDown() }) {
+        // No room taken until its HTML has loaded.
+        val room = Modifier.layout { measurable, constraints ->
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, if (display.loading) 0 else placeable.height) { placeable.place(0, 0) }
+        }
+        MessageFrame(display = display, modifier = room.onceLoaded(display).fillMaxWidth(), closable = display.message.display.dismissible)
+    }
+}
+
+/**
+ * Whether an inline message is in view (format 15.2): at least half of it on screen, or it fills at
+ * least half the screen's height, as one taller than two screens never shows half. By the rule
+ * tooltip targets follow, so clipped by every parent and not while one is hidden or transparent,
+ * nor what the keyboard or the system bars cover. Told only when the answer changes. Checked
+ * after each frame, at most once, as a parent turning hidden or transparent moves nothing; and not
+ * while its view is off the window, as in a list that keeps rows to use again.
+ */
+private class InViewWatch(private val display: MessageDisplay, private val view: View) :
+    ViewTreeObserver.OnDrawListener, View.OnAttachStateChangeListener {
+    var coordinates: LayoutCoordinates? = null
+    private var told: Boolean? = null
+    /** The one listened to: a view's own changes as it's attached and detached. */
+    private var observer: ViewTreeObserver? = null
+    private var pending = false
+    private val afterFrame = Runnable {
+        pending = false
+        check()
+    }
+
+    fun start() {
+        view.addOnAttachStateChangeListener(this)
+        if (view.isAttachedToWindow) onViewAttachedToWindow(view)
+    }
+
+    fun stop() {
+        view.removeOnAttachStateChangeListener(this)
+        onViewDetachedFromWindow(view)
+    }
+
+    override fun onViewAttachedToWindow(v: View) {
+        observer = view.viewTreeObserver.also { it.addOnDrawListener(this) }
+    }
+
+    override fun onViewDetachedFromWindow(v: View) {
+        observer?.takeIf { it.isAlive }?.removeOnDrawListener(this)
+        observer = null
+        view.removeCallbacks(afterFrame)
+        pending = false
+        tell(false)
+    }
+
+    override fun onDraw() {
+        if (!pending) pending = view.post(afterFrame)
+    }
+
+    fun check() {
+        val at = coordinates?.takeIf { it.isAttached } ?: return
+        val bounds = at.boundsInWindow()
+        val height = at.size.height
+        val part = Rect(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt())
+        val window = Rect().also { view.getWindowVisibleDisplayFrame(it) }
+        val visible = InAppElements.visibleInWindow(view, part)?.takeIf { it.intersect(window) }?.height() ?: 0
+        tell(height > 0 && visible >= minOf(height, view.resources.displayMetrics.heightPixels) / 2f)
+    }
+
+    private fun tell(inView: Boolean) {
+        if (inView == told) return
+        told = inView
+        InAppPlacements.inView(display, inView)
+    }
+}
+
+/**
+ * Where an inline in-app message is drawn, for layouts built with views: set [placementId] in
+ * code or with `app:kiroraPlacementId` in XML. It takes no space while no message is there.
+ */
+public class KiroraPlacementView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : FrameLayout(context, attrs, defStyleAttr) {
+    private val placement = mutableStateOf<String?>(null)
+
+    /** The placement's id, as the message's `display.placementId` names it. */
+    public var placementId: String?
+        get() = placement.value
+        set(value) {
+            placement.value = value
+        }
+
+    init {
+        context.obtainStyledAttributes(attrs, R.styleable.KiroraPlacementView, defStyleAttr, 0).apply {
+            try {
+                placement.value = getString(R.styleable.KiroraPlacementView_kiroraPlacementId)
+            } finally {
+                recycle()
+            }
+        }
+        addView(
+            ComposeView(context).apply {
+                setContent { placement.value?.let { KiroraPlacement(it) } }
+            },
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT)
+        )
+    }
+
+    override fun onAttachedToWindow() {
+        // A screen without Compose's owners (FlutterActivity, a plain Activity) gets the SDK's own.
+        InAppViewOwners.ensure(this)
+        super.onAttachedToWindow()
+    }
+}
+
+/** The placements on screen and the message drawn in each, on the main thread. */
+internal object InAppPlacements {
+    /** How many of each placement are on screen. */
+    private val counts = HashMap<String, Int>()
+
+    /** Placements on screen, for the session's own thread. */
+    @Volatile
+    var present: Set<String> = emptySet()
+        private set
+
+    /** The message in each placement. */
+    val shown = mutableStateMapOf<String, MessageDisplay>()
+
+    /** Told when a placement is first added, and when [present] changes. */
+    @Volatile
+    var onAdded: ((String) -> Unit)? = null
+
+    @Volatile
+    var onChange: (() -> Unit)? = null
+
+    /** Told whether a message in a placement is in view. */
+    @Volatile
+    var onInView: ((MessageDisplay, Boolean) -> Unit)? = null
+
+    /** Placements just removed that still hold a message, briefly, in case they come back. */
+    private val leaving = HashMap<String, Runnable>()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private fun ids() = counts.keys + leaving.keys
+
+    fun attached(placementId: String) {
+        leaving.remove(placementId)?.let { main.removeCallbacks(it) }
+        counts[placementId] = (counts[placementId] ?: 0) + 1
+        present = ids()
+        onAdded?.invoke(placementId)
+        onChange?.invoke()
+    }
+
+    /** [recreating]: its screen is being made again, as for a rotation, so it will be back once that has loaded. */
+    fun detached(placementId: String, recreating: Boolean = false) {
+        val left = (counts[placementId] ?: 1) - 1
+        if (left > 0) {
+            counts[placementId] = left
+            return
+        }
+        counts.remove(placementId)
+        if (shown.containsKey(placementId)) {
+            // A rotation, or a list scrolling it away and back: the same message carries on, with
+            // its step and answers, if the placement returns soon.
+            val gone = Runnable {
+                leaving.remove(placementId)
+                if (counts.containsKey(placementId)) return@Runnable
+                present = ids()
+                // Gone from the screen: back to waiting, for when it's there again.
+                shown.remove(placementId)?.leave()
+                onChange?.invoke()
+            }
+            leaving[placementId] = gone
+            main.postDelayed(gone, if (recreating) RECREATED_MS else RETURN_MS)
+            return
+        }
+        present = ids()
+        onChange?.invoke()
+    }
+
+    /** How long a removed placement keeps its message. */
+    const val RETURN_MS = 2_000L
+
+    /** The same after a rotation, as the new screen may load before it shows the placement. */
+    const val RECREATED_MS = 60_000L
+
+    fun inView(display: MessageDisplay, visible: Boolean) {
+        onInView?.invoke(display, visible)
+    }
+}

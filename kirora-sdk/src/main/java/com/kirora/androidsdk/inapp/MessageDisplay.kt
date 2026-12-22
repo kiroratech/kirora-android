@@ -1,0 +1,764 @@
+package com.kirora.androidsdk.inapp
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.google.gson.JsonArray
+import com.google.gson.JsonElement
+import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
+import com.kirora.androidsdk.model.KiroraInAppAction
+import com.kirora.androidsdk.utils.booleanField
+import com.kirora.androidsdk.utils.longField
+import com.kirora.androidsdk.utils.stringField
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/** What a display needs from the SDK around it. Called on the main thread. */
+internal interface DisplayHooks {
+    /** A report for this delivery, with its id and time (format 15.1). */
+    fun newReport(type: String): JsonObject
+
+    /** Keeps [report] to send, and tells the app's listeners. [own]: a click that saves a choice. */
+    fun report(report: JsonObject, own: Boolean = false)
+
+    /** Opens [url] if its scheme is allowed (format 17.3); false when it isn't, so the actions after stop. */
+    fun openLink(url: String): Boolean
+
+    /** Records an event, which never makes a delivery ready (format 4.5). */
+    fun track(name: String, properties: JsonObject?)
+
+    fun copyText(text: String)
+
+    fun requestReview()
+
+    /** Asks for push permission and returns once the prompt closes (format 9.7). */
+    suspend fun requestPush(marketingConsent: Boolean)
+
+    /** Hands [action] to `handleInAppAction`; false without one (format 9.10). */
+    fun runAction(action: KiroraInAppAction): Boolean
+
+    /** Whether step [stepId] may show on the current screen (correction 17). */
+    fun fits(stepId: String): Boolean
+
+    /** Whether the element step [stepId] points at is on screen (a tour's, correction 17). */
+    fun elementPresent(stepId: String): Boolean
+
+    /** Already reported displayed this visit: a banner or inline message (format 15.2). */
+    val displayedBefore: Boolean
+
+    fun noteDisplayed()
+
+    /** Epoch ms by Kirora's clock. */
+    fun kiroraNow(): Long
+
+    /** Reads [text] out to TalkBack users. */
+    fun announce(text: String)
+
+    /** It's past its first step, at [MessageDisplay.stepId]: kept, for some messages, should the app end there. */
+    fun stepReached() = Unit
+
+    /** The display is gone. */
+    fun gone(outcome: InAppPresenter.Shown)
+}
+
+/** The longest text answer Kirora accepts. */
+internal const val ANSWER_MAX = 1_000
+
+/** The most values a multiple-choice answer may have, and the longest value. */
+internal const val CHOICES_MAX = 20
+internal const val CHOICE_MAX = 100
+
+/**
+ * One display of a delivery: its steps, what the customer entered, its actions, and the reports
+ * and timers that belong to it (format 9, 12, 14.6, 15.2), as the web SDK's `Display`. Lives on the
+ * main thread; the drawing reads its state, so it survives the window being drawn again (a
+ * rotation, a new screen) with the current step and answers kept (format 14.8).
+ */
+internal class MessageDisplay(
+    val delivery: InAppDelivery,
+    private val hooks: DisplayHooks,
+    private val scope: CoroutineScope,
+    /** Where an earlier display of this delivery stopped, to go on from (correction 17). */
+    resume: Resume? = null,
+    /** Elapsed ms, never the wall clock (format 4.5). */
+    private val now: () -> Long
+) {
+    /**
+     * A display that waits for its step's screen, element or the end of a snooze: the same
+     * display goes on, with one `displayed` and its answers carried on (correction 17).
+     */
+    class Resume internal constructor(
+        val displayId: String,
+        val path: List<String>,
+        internal val entries: Map<String, Any>,
+        /** The panel showing on each tabs component, by its place among the message's: a question on another isn't asked. */
+        internal val tabs: Map<Int, Int>,
+        internal val locked: Int,
+        internal val completed: Boolean,
+        internal val displayed: Boolean
+    ) {
+        val stepId: String get() = path.last()
+
+        /**
+         * Where it stopped, with what was entered: `completed` replaces the answers Kirora holds, so
+         * it must have the earlier steps' too (correction 22).
+         */
+        fun toJson() = JsonObject().apply {
+            addProperty("displayId", displayId)
+            add("path", JsonArray().apply { path.forEach(::add) })
+            addProperty("locked", locked)
+            addProperty("completed", completed)
+            addProperty("displayed", displayed)
+            add("entries", JsonObject().apply { entries.forEach { (id, entry) -> add(id, Questions.json(entry)) } })
+            add("tabs", JsonObject().apply { tabs.forEach { (at, panel) -> addProperty("$at", panel) } })
+        }
+
+        companion object {
+            fun of(saved: JsonObject): Resume? {
+                val path = (saved.get("path") as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.asString }
+                return Resume(
+                    displayId = saved.stringField("displayId") ?: return null,
+                    path = path?.takeIf { it.isNotEmpty() } ?: return null,
+                    entries = (saved.get("entries") as? JsonObject)?.entrySet().orEmpty().mapNotNull { (id, entry) -> entryOf(entry)?.let { id to it } }.toMap(),
+                    tabs = (saved.get("tabs") as? JsonObject)?.entrySet().orEmpty()
+                        .mapNotNull { (at, panel) -> at.toIntOrNull()?.let { it to ((panel as? JsonPrimitive)?.asString?.toIntOrNull() ?: 0) } }.toMap(),
+                    locked = saved.longField("locked")?.toInt() ?: 0,
+                    completed = saved.booleanField("completed"),
+                    displayed = saved.booleanField("displayed")
+                )
+            }
+
+            /** What was entered, as [enter] had it: a tick, typed text or the values chosen. */
+            private fun entryOf(saved: JsonElement): Any? = when {
+                saved is JsonArray -> saved.mapNotNull { (it as? JsonPrimitive)?.asString }
+                saved is JsonPrimitive && saved.isBoolean -> saved.asBoolean
+                saved is JsonPrimitive -> saved.asString
+                else -> null
+            }
+        }
+    }
+
+    fun resume(): Resume = Resume(displayId, path.toList(), entries.toMap(), tabShown.mapKeys { allTabs.indexOf(it.key) }, locked, completed, displayed)
+
+    val message: Message get() = delivery.message
+    val words: InAppWords = InAppWords.of(delivery.message.language)
+
+    val displayId: String = resume?.displayId ?: UUID.randomUUID().toString()
+
+    /** The steps the customer has taken, ending with the current one (format 9.3). */
+    private val path = mutableStateListOf(*(resume?.path ?: listOf(message.steps.first().id)).toTypedArray())
+    val stepId: String get() = path.last()
+    val step: Step get() = message.step(stepId) ?: message.steps.first()
+    /** The current step's place among the steps, from 1, for progress (correction 16). */
+    val stepNumber: Int get() = message.steps.indexOfFirst { it.id == stepId } + 1
+
+    /** Whether the step shown came by going back, for its transition. */
+    var wentBack by mutableStateOf(false)
+        private set
+    /** Counts step changes: the drawing scrolls to the top and announces the step (format 14.8). */
+    var stepChanges by mutableIntStateOf(0)
+        private set
+
+    /** What the customer entered, by question: kept to draw a control again (format 10.1). */
+    val entries = mutableStateMapOf<String, Any>().apply { resume?.let { putAll(it.entries) } }
+    /** Messages shown under controls that block the step (format 10.2). */
+    val problems = mutableStateMapOf<String, String>()
+    /** The question of the first of [problems], in the order asked. */
+    var firstProblem: String? = null
+        private set
+    /** Counts each time problems are shown, so the drawing moves focus to the first. */
+    var problemsShown by mutableIntStateOf(0)
+        private set
+    /** A button whose copyText just ran shows that it copied. */
+    var copied by mutableStateOf<String?>(null)
+        private set
+
+    /** The customer entered something: it no longer closes by itself, nor on a tap outside (format 5.2, 14.6). */
+    var entered = !resume?.entries.isNullOrEmpty()
+        private set
+
+    /** Taken off the screen. */
+    var isGone by mutableStateOf(false)
+        private set
+
+    private val allTabs: List<Component.Tabs> get() = message.steps.flatMap { step -> Message.componentsIn(step.root, null) { it as? Component.Tabs } }
+
+    /** The panel each tabs component shows; the first until the customer picks another (format 6.18). */
+    val tabShown = mutableStateMapOf<Component.Tabs, Int>().apply {
+        resume?.tabs?.forEach { (at, panel) -> allTabs.getOrNull(at)?.let { put(it, panel) } }
+    }
+
+    fun showTab(tabs: Component.Tabs, index: Int) {
+        tabShown[tabs] = index
+        // A problem on a panel no longer showing is no longer in the way.
+        problems.keys.retainAll(questions(stepId).map { it.questionId }.toSet())
+    }
+
+    /** The questions step [id] asks: on each tabs component, only those on the panel showing. */
+    private fun questions(id: String?): List<Component.Question> {
+        val step = id?.let { message.step(it) } ?: return emptyList()
+        return Message.questionsIn(step.root) { tabShown[it] ?: 0 }
+    }
+    /** Steps at the start of the path the customer can't go back to, after submit (format 9.4). */
+    private var locked = resume?.locked ?: 0
+    private var completed = resume?.completed ?: false
+    /** Reported displayed, or counted as reported (format 15.2). */
+    private var displayed = resume?.displayed ?: hooks.displayedBefore
+    /** At least half of it is in view, with the app in the foreground (format 15.2). */
+    private var inView = false
+    /** As the host last said, whether or not it had loaded. */
+    private var seen = false
+    /** Drawn, with its html documents loaded (format 17.4). */
+    private var revealed = false
+    private var displayedJob: Job? = null
+    /** Activations before this are ignored (format 14.8). */
+    private var settledAt = 0L
+    private var expiryJob: Job? = null
+
+    private var autoLeft: Long? = message.display.autoDismissMs
+    private var autoSince: Long? = null
+    private var autoJob: Job? = null
+    /** The customer is touching it, or focus is inside: autoDismiss waits (format 5.2). */
+    private var touched = false
+    private var focused = false
+    /** Lists and full-screen videos of its own open over it. */
+    private var covers = 0
+
+    // ---- What the drawing tells it --------------------------------------------------------
+
+    /** The customer activated [componentId], whose actions are [actions]. */
+    fun activate(componentId: String, actions: List<Action>, byCustomer: Boolean = true) {
+        if (isGone || now() < settledAt) return
+        val onlyDismiss = actions.size == 1 && actions[0] is Action.Dismiss
+        if (onlyDismiss || byCustomer) {
+            sendDisplayed()
+            if (onlyDismiss) {
+                report("dismissed")
+            } else {
+                report("clicked", own = actions.any { it is Action.SetAttribute }) {
+                    addProperty("stepId", stepId)
+                    addProperty("componentId", componentId)
+                }
+            }
+        }
+        run(actions, After(componentId = componentId))
+    }
+
+    /** The close control, the back control on the first step, or a tap outside a modal. */
+    fun close(outside: Boolean = false) {
+        // A tap outside doesn't lose what the customer entered (format 14.6).
+        if (outside && entered) return
+        if (isGone) return
+        dismiss()
+    }
+
+    /** The back control (format 14.6): back a step where it can, otherwise it closes. */
+    fun back() {
+        if (isGone) return
+        if (canGoBack) {
+            run(listOf(Action.Back), After())
+        } else {
+            close()
+        }
+    }
+
+    val canGoBack: Boolean get() = path.size - 2 >= locked
+
+    fun entry(questionId: String): Any? = entries[questionId]
+
+    private val shuffled = HashMap<String, List<Option>>()
+
+    /** [picker]'s options in the order drawn: shuffled anew for each display, then kept, a rotation included (format 6.8). */
+    fun optionsOf(picker: Component.ChoicePicker): List<Option> =
+        if (picker.shuffle) shuffled.getOrPut(picker.questionId) { picker.options.shuffled() } else picker.options
+
+    /** Epoch ms by Kirora's clock. */
+    fun kiroraNow(): Long = hooks.kiroraNow()
+
+    /** The customer chose [entry], which answers the step at once when [submit]. */
+    fun choose(questionId: String, entry: Any, submit: Boolean) {
+        if (isGone || now() < settledAt) return
+        enter(questionId, entry)
+        if (submit) submitNow()
+    }
+
+    fun enter(questionId: String, entry: Any) {
+        entries[questionId] = entry
+        problems.remove(questionId)
+        entered = true
+        countDown()
+    }
+
+    /** A choice that answers the step at once, as its submit would (correction 16). */
+    fun submitNow() {
+        // As any activation: a double tap mustn't also answer the step after (format 14.8).
+        if (isGone || now() < settledAt) return
+        // Choosing is using the message, however soon: it was displayed before it's answered.
+        sendDisplayed()
+        run(listOf(Action.Submit), After())
+    }
+
+    fun imageFailed() = report("failed") { addProperty("reason", "imageFailed") }
+
+    fun videoFailed() = report("failed") { addProperty("reason", "videoFailed") }
+
+    /** A video first played, or first reached its end, in this display (format 15.2). */
+    fun video(componentId: String, started: Boolean) {
+        val type = if (started) "videoStarted" else "videoCompleted"
+        if (!videoReports.add("$type:$componentId")) return
+        report(type) {
+            addProperty("stepId", stepId)
+            addProperty("componentId", componentId)
+        }
+    }
+
+    private val videoReports = HashSet<String>()
+
+    /**
+     * The html documents of the step it opens on still loading: the message isn't shown until they
+     * have, and fails if one takes more than 5 seconds (format 17.4).
+     */
+    val htmlLoading = mutableStateListOf<String>().apply {
+        // Only the open tab's: the others aren't drawn, so their HTML loads when chosen.
+        addAll(Message.componentsIn(step.root, { tabShown[it] ?: 0 }) { (it as? Component.Html)?.id })
+    }
+
+    /** Drawn but not shown, nor counted as in view, until its html documents have loaded (format 17.4). */
+    val loading: Boolean get() = htmlLoading.isNotEmpty()
+
+    fun htmlLoaded(componentId: String) {
+        if (htmlLoading.remove(componentId) && !loading) inView(seen)
+    }
+
+    /**
+     * A countdown reached zero with `atZero: dismiss`: it closes as by itself, once it shows. One
+     * still hidden (its HTML loading, or not yet in view) closes when it first does.
+     */
+    fun countdownEnded() {
+        countdownOver = true
+        closeIfCountdownEnded()
+    }
+
+    private var countdownOver = false
+
+    private fun closeIfCountdownEnded() {
+        if (!countdownOver || !inView || isGone) return
+        countdownOver = false
+        dismiss(reason = "autoDismiss")
+    }
+
+    /** Custom HTML that didn't load: never shown, so not counted, and never tried again (format 17.4). */
+    fun htmlFailed() {
+        if (isGone) return
+        report("failed") { addProperty("reason", "htmlFailed") }
+        remove(InAppPresenter.Shown(closed = true))
+    }
+
+    /** An action a custom HTML document asked for (format 17.4), checked as one from the delivery. */
+    fun htmlAction(componentId: String, raw: JsonElement?, tapped: Boolean) {
+        val action = MessageReader.htmlAction(raw, message) ?: return
+        // Custom HTML tracks at most 10 events per display; any more are ignored (correction 20).
+        if (action is Action.Track && ++htmlTracks > HTML_TRACKS) return
+        if (action !is Action.OpenUrl || tapped) activate(componentId, listOf(action), byCustomer = tapped)
+    }
+
+    private var htmlTracks = 0
+
+    /** Whether at least half of it is in view with the app in the foreground (format 15.2). */
+    fun inView(visible: Boolean) {
+        seen = visible
+        if (loading) return
+        // Checked again and again as the screen scrolls: only a change starts the second over,
+        // or an inline message would never be reported displayed.
+        val changed = !revealed || visible != inView
+        inView = visible
+        revealed = true
+        if (!changed) return
+        displayedJob?.cancel()
+        if (!displayed && visible) {
+            displayedJob = scope.launch {
+                delay(DISPLAYED_AFTER_MS)
+                sendDisplayed()
+            }
+        }
+        countDown()
+        closeIfCountdownEnded()
+    }
+
+    /** The customer's finger is on the message (true) or has left it. */
+    fun touched(inside: Boolean) {
+        if (touched == inside) return
+        touched = inside
+        countDown()
+    }
+
+    /** A field in the message has the focus (true) or lost it. */
+    fun focused(inside: Boolean) {
+        if (focused == inside) return
+        focused = inside
+        countDown()
+    }
+
+    /** A list to choose from, or its video in full screen, opened over it (true) or closed. */
+    fun covered(open: Boolean) {
+        covers += if (open) 1 else -1
+        countDown()
+    }
+
+    /** The screen changed: a message whose rules no longer match goes back to waiting (format 14.6). */
+    fun screenChanged() {
+        if (isGone || hooks.fits(stepId)) return
+        // A modal or fullscreen message with an answer stays in view.
+        val interrupting = delivery.mode == "modal" || delivery.mode == "fullscreen"
+        if (interrupting && entered) return
+        remove(InAppPresenter.Shown(closed = false, keep = step.screens != null))
+    }
+
+    /** Recalled, signed out or expired: it goes without a report (format 14.5, 14.6). */
+    fun takeDown() = remove(InAppPresenter.Shown(closed = true))
+
+    /** Its place went away, such as an inline placement leaving the screen: back to waiting. */
+    fun leave() = remove(InAppPresenter.Shown(closed = false))
+
+    // ---- Reports ----------------------------------------------------------------------------
+
+    private inline fun report(type: String, own: Boolean = false, more: JsonObject.() -> Unit = {}) {
+        val report = hooks.newReport(type).apply {
+            addProperty("displayId", displayId)
+            more()
+        }
+        hooks.report(report, own)
+    }
+
+    /** At most once a display; closing or activating sooner still counts (format 15.2). */
+    private fun sendDisplayed() {
+        displayedJob?.cancel()
+        if (displayed) return
+        displayed = true
+        report("displayed")
+        hooks.noteDisplayed()
+        if (path.size > 1) hooks.stepReached()
+    }
+
+    private fun dismiss(reason: String? = null) {
+        sendDisplayed()
+        report("dismissed") { reason?.let { addProperty("reason", it) } }
+        remove(InAppPresenter.Shown(closed = true))
+    }
+
+    /** Runs autoDismiss's countdown while it's on screen, in view, and nothing holds it. */
+    private fun countDown() {
+        autoJob?.cancel()
+        val left = autoLeft ?: return
+        if (isGone || entered || !revealed) return
+        val at = now()
+        autoSince?.let { autoLeft = left - (at - it) }
+        autoSince = null
+        if (!inView || touched || focused || covers > 0) return
+        autoSince = at
+        autoJob = scope.launch {
+            delay(maxOf(autoLeft ?: 0L, 0L))
+            dismiss(reason = "autoDismiss")
+        }
+    }
+
+    /** It closes at its expiry, unless the customer has entered something (format 14.6). */
+    private fun expireLater() {
+        expiryJob = scope.launch {
+            while (true) {
+                val left = delivery.expiresAt - hooks.kiroraNow()
+                if (left <= 0) break
+                delay(minOf(left, 60 * 60_000L))
+            }
+            if (!entered) remove(InAppPresenter.Shown(closed = true))
+        }
+    }
+
+    private fun remove(outcome: InAppPresenter.Shown) {
+        if (isGone) return
+        if (outcome.closed || outcome.snoozedForMs != null) sendAnswered()
+        isGone = true
+        displayedJob?.cancel()
+        autoJob?.cancel()
+        expiryJob?.cancel()
+        hooks.gone(outcome)
+    }
+
+    // ---- Actions ----------------------------------------------------------------------------
+
+    /** What the actions so far leave to do once they've all run. */
+    private class After(
+        val componentId: String? = null,
+        var dismiss: Boolean = false,
+        /** A submit ran, so the response completes once nothing more is asked. */
+        var submitted: Boolean = false,
+        var followOn: Boolean = false,
+        var snoozeMs: Long? = null
+    )
+
+    /**
+     * Runs [actions] in turn, stopping at one that fails or is blocked (format 9.1). A push prompt
+     * holds the rest until it closes (format 9.7); they then run if the message is still open.
+     */
+    private fun run(actions: List<Action>, after: After) {
+        for ((index, action) in actions.withIndex()) {
+            when (action) {
+                is Action.RequestPushPermission -> {
+                    scope.launch {
+                        hooks.requestPush(action.marketingConsent)
+                        if (!isGone) run(actions.drop(index + 1), after)
+                    }
+                    return
+                }
+                // Only https and the app's schemes (format 17.3); one that can't open stops the rest.
+                is Action.OpenUrl -> if (!hooks.openLink(action.url)) return finish(after)
+                is Action.Track -> hooks.track(action.name, action.properties)
+                is Action.CopyText -> {
+                    hooks.copyText(action.text)
+                    after.componentId?.let { id ->
+                        copied = id
+                        scope.launch {
+                            delay(COPIED_MS)
+                            if (copied == id) copied = null
+                        }
+                    }
+                }
+                is Action.PerformAction -> {
+                    val handed = hooks.runAction(KiroraInAppAction(action.action, action.value, delivery.messageId, delivery.dispatchId))
+                    if (!handed) return finish(after)
+                }
+                is Action.GoToStep -> {
+                    if (!stepAnswered()) return finish(after)
+                    val to = target(action)
+                    if (after.submitted) complete(to)
+                    goTo(to)
+                }
+                is Action.Submit -> {
+                    if (!stepAnswered()) return finish(after)
+                    after.submitted = true
+                    // A later step change or dismiss in the same list says where it goes; without one,
+                    // the step's `next` or the following one; after the last, the end.
+                    val later = actions.drop(index + 1)
+                    if (later.none { it is Action.GoToStep || it is Action.Dismiss }) {
+                        val at = message.steps.indexOfFirst { it.id == stepId }
+                        val to = message.steps[at].next ?: message.steps.getOrNull(at + 1)?.id
+                        if (to == null) {
+                            after.dismiss = true
+                        } else {
+                            complete(to)
+                            goTo(to)
+                        }
+                    }
+                }
+                is Action.Back -> if (canGoBack) {
+                    sendAnswered()
+                    path.removeAt(path.lastIndex)
+                    stepChanged(back = true)
+                }
+                is Action.Dismiss -> after.dismiss = true
+                is Action.Snooze -> after.snoozeMs = action.ms
+                is Action.ShowMessage -> after.followOn = true
+                is Action.Complete -> complete(null, now = true)
+                is Action.RequestReview -> hooks.requestReview()
+                // Kirora saves it when the click is reported (format 9.9).
+                is Action.SetAttribute -> Unit
+            }
+            if (isGone) {
+                // Waiting for the step's screen, which one of these may open.
+                if (waiting) runBehind(actions.drop(index + 1))
+                return
+            }
+        }
+        finish(after)
+    }
+
+    /** The rest of a list whose step went back to waiting: what doesn't need the message on screen. */
+    private fun runBehind(actions: List<Action>) {
+        for (action in actions) {
+            when (action) {
+                is Action.OpenUrl -> if (!hooks.openLink(action.url)) return
+                is Action.PerformAction -> if (!hooks.runAction(KiroraInAppAction(action.action, action.value, delivery.messageId, delivery.dispatchId))) return
+                is Action.Track -> hooks.track(action.name, action.properties)
+                is Action.CopyText -> hooks.copyText(action.text)
+                else -> Unit
+            }
+        }
+    }
+
+    /** Off the screen until its new step's screen or element is there (correction 17). */
+    private var waiting = false
+
+    private fun waitForStep(keep: Boolean) {
+        waiting = true
+        remove(InAppPresenter.Shown(closed = false, keep = keep))
+    }
+
+    private fun finish(after: After) {
+        if (isGone) return
+        val snooze = after.snoozeMs
+        when {
+            snooze != null -> {
+                // Its click tells Kirora; this counts it apart from a close.
+                report("dismissed") { addProperty("reason", "snoozed") }
+                // One snoozed on a step with screens of its own comes back on that step (correction 17).
+                remove(InAppPresenter.Shown(closed = false, snoozedForMs = snooze, keep = step.screens != null))
+            }
+            after.dismiss || after.followOn -> {
+                if (after.submitted) complete(null)
+                remove(InAppPresenter.Shown(closed = true, followOn = if (after.followOn) after.componentId else null))
+            }
+        }
+    }
+
+    /**
+     * After a submit, on the way to step [to] (null: the end): the response completes, with every
+     * step's answers, once nothing more is asked. [now]: a complete action, wherever it is.
+     */
+    private fun complete(to: String?, now: Boolean = false) {
+        if (completed) return
+        if (!now && questions(to).isNotEmpty()) return
+        completed = true
+        locked = path.size
+        val answers = answers()
+        report("completed") { add("answers", answersJson(answers)) }
+        if (path.size > 1) hooks.stepReached()
+    }
+
+    /** Where [action] goes: its first branch whose condition holds, or its own step. */
+    private fun target(action: Action.GoToStep): String {
+        val answers = answers()
+        return action.branches.firstOrNull { Questions.holds(it.first, answers) }?.second ?: action.stepId
+    }
+
+    /** Goes to [to]: back along the path if it's on it, otherwise on (format 9.3). */
+    private fun goTo(to: String) {
+        val index = path.indexOf(to)
+        // Not to the current step, or to one before a submit (format 9.4).
+        if (index == path.lastIndex || (index in 0 until locked)) return
+        sendAnswered()
+        if (index >= 0) {
+            while (path.size > index + 1) path.removeAt(path.lastIndex)
+        } else {
+            path.add(to)
+        }
+        stepChanged(back = index >= 0)
+    }
+
+    private fun stepChanged(back: Boolean) {
+        problems.clear()
+        // On another screen: it waits there, and goes on at this step when one of its screens
+        // opens (correction 17).
+        if (!hooks.fits(stepId)) {
+            waitForStep(keep = step.screens != null)
+            return
+        }
+        // A tour's step whose element isn't on screen waits for it, up to 5 seconds (correction 17).
+        if (!hooks.elementPresent(stepId)) {
+            waitForStep(keep = true)
+            return
+        }
+        wentBack = back
+        stepChanges++
+        settledAt = now() + STEP_SETTLE_MS
+        report("stepViewed") { addProperty("stepId", stepId) }
+        hooks.stepReached()
+    }
+
+    /** The answers that count, from the steps on the path (format 10.1). */
+    fun answers(stepIds: List<String> = path.toList()): Map<String, Any> {
+        val answers = LinkedHashMap<String, Any>()
+        for (id in stepIds) {
+            for (question in questions(id)) {
+                val outcome = outcome(question) as? Outcome.Answered ?: continue
+                answers[question.questionId] = outcome.value
+                // An "Other" option's words, under their own id, while it's chosen.
+                if (question is Component.ChoicePicker) {
+                    val chosen = (outcome.value as? List<*>) ?: listOf(outcome.value)
+                    val other = question.options.firstOrNull { it.other != null && it.value in chosen }?.other
+                    val words = (other?.let { entries[it.questionId] } as? String)?.trim()
+                    if (other != null && !words.isNullOrEmpty()) answers[other.questionId] = words
+                }
+            }
+        }
+        return answers
+    }
+
+    fun outcome(question: Component.Question): Outcome = Questions.outcome(question, entries[question.questionId], message.language)
+
+    /** The current step's answers, as the customer leaves it or it closes (format 15.2). */
+    private fun sendAnswered() {
+        // A step the response was completed on: its answers went with it.
+        if (completed && path.size <= locked) return
+        val answers = answers(listOf(stepId))
+        if (answers.isNotEmpty()) {
+            report("answered") {
+                addProperty("stepId", stepId)
+                add("answers", answersJson(answers))
+            }
+        }
+    }
+
+    private fun answersJson(answers: Map<String, Any>) = JsonObject().apply {
+        answers.forEach { (id, value) -> add(id, Questions.json(withinLimits(value))) }
+    }
+
+    /** Kirora refuses a report over its limits: 1,000 characters of text, 20 choices of 100 characters. */
+    private fun withinLimits(value: Any): Any = when (value) {
+        is String -> Questions.within(value, ANSWER_MAX)
+        is List<*> -> value.take(CHOICES_MAX).map { if (it is String) it.take(CHOICE_MAX) else it }
+        else -> value
+    }
+
+    /** Whether the current step can be left: if not, the controls in the way show why (format 10.2). */
+    private fun stepAnswered(): Boolean {
+        val found = LinkedHashMap<String, String>()
+        for (question in questions(stepId)) {
+            Questions.problem(question, outcome(question), words)?.let { found[question.questionId] = it }
+        }
+        if (found.isEmpty()) return true
+        problems.clear()
+        problems.putAll(found)
+        firstProblem = found.keys.first()
+        problemsShown++
+        hooks.announce(found.values.first())
+        return false
+    }
+
+    /** On screen: the customer sees its first step, or the one it goes on at. */
+    fun opened() {
+        if (isGone) return
+        report("stepViewed") { addProperty("stepId", stepId) }
+        if (path.size > 1) hooks.stepReached()
+    }
+
+    // Last, once every property above is set.
+    init {
+        expireLater()
+        if (loading) {
+            scope.launch {
+                delay(HTML_LOAD_MS)
+                if (loading) htmlFailed()
+            }
+        }
+    }
+
+    companion object {
+        /** The `track` actions custom HTML may run per display. */
+        const val HTML_TRACKS = 10
+
+        /** A message counts as displayed after a continuous second in view (format 15.2). */
+        const val DISPLAYED_AFTER_MS = 1_000L
+        /** After a change of step, activations are ignored this long (format 14.8). */
+        const val STEP_SETTLE_MS = 300L
+        private const val COPIED_MS = 2_000L
+        /** A custom HTML document not loaded by then has failed (format 17.4). */
+        const val HTML_LOAD_MS = 5_000L
+    }
+}

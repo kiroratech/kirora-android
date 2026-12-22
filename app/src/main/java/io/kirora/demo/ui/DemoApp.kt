@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import com.kirora.androidsdk.ui.KiroraInboxButton
 import io.kirora.demo.DemoStore
 
 private enum class Tab(val label: String) { CONNECT("Connect"), PUSH("Push"), EVENTS("Events") }
@@ -36,7 +37,8 @@ fun DemoApp(store: DemoStore) {
 
     Scaffold(
         topBar = {
-            CenterAlignedTopAppBar(title = { Text("Kirora") })
+            // Opens the inbox; shows the unread count. Draws nothing while in-app is off.
+            CenterAlignedTopAppBar(title = { Text("Kirora") }, actions = { KiroraInboxButton() })
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {

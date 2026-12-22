@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The window of a modal or fullscreen in-app message: transparent, so the SDK draws its own cover. -->
+    <style name="Kirora.InAppWindow" parent="android:Theme.Translucent.NoTitleBar">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+    </style>
+
+    <!-- The element a tooltip points at, set by View.kiroraElementId. -->
+    <item name="kirora_element_id" type="id" />
+
+    <declare-styleable name="KiroraPlacementView">
+        <!-- The placement's id, as the in-app message's display.placementId names it. -->
+        <attr name="kiroraPlacementId" format="string" />
+    </declare-styleable>
+</resources>

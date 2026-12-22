@@ -51,6 +51,10 @@ internal class SignedInUser(
     @Volatile
     var refusedToken: String? = null
 
+    /** The token Kirora last refused, whether or not fetchUserToken can replace it (set by [Identity] only). */
+    @Volatile
+    var lastRefused: String? = null
+
     /** Paused: Kirora refused the current token and nothing can replace it but identify(). */
     val waitingForToken: Boolean
         get() = refusedToken == token
@@ -150,6 +154,11 @@ internal class Identity(
     @Volatile
     private var signingIn: CompletableDeferred<Unit>? = null
 
+    /** The latest sign-in until its user is the one in-app works for, or it ends; and that user, once known. */
+    private class Applying(val done: CompletableDeferred<Unit> = CompletableDeferred(), @Volatile var user: SignedInUser? = null)
+    @Volatile
+    private var applying: Applying? = null
+
     /** Changes with every [signIn] and [end]. */
     val generation: Int
         get() = calls.get()
@@ -164,9 +173,11 @@ internal class Identity(
      */
     suspend fun signIn(token: String?, onSignedIn: suspend (previous: SignedInUser?, user: SignedInUser) -> Unit) {
         val done = CompletableDeferred<Unit>()
+        val mine = Applying()
         // Together, so an older call can never leave its own as the latest sign-in.
         val call = synchronized(this) {
             signingIn = done
+            applying = mine
             calls.incrementAndGet()
         }
         try {
@@ -181,11 +192,13 @@ internal class Identity(
                     SignedInUser(userToken, subject, clock())
                 }
                 user = signedIn
+                mine.user = signedIn
                 previous to signedIn
             }
             onSignedIn(previous, signedIn)
         } finally {
             done.complete(Unit)
+            mine.done.complete(Unit)
             synchronized(this) { if (signingIn === done) signingIn = null }
         }
     }
@@ -200,6 +213,7 @@ internal class Identity(
         val abandoned = signingIn
         // No longer under way: nothing waits on it, nothing counts it.
         abandoned?.complete(Unit)
+        applying?.done?.complete(Unit)
         signingIn = null
         val outgoing = user
         user = null
@@ -217,6 +231,25 @@ internal class Identity(
     }
 
 
+    /** [signedIn]'s in-app session is the one in use: what waited in [applied] goes on, before the sign-in ends. */
+    fun nowApplied(signedIn: SignedInUser) {
+        applying?.takeIf { it.user === signedIn }?.done?.complete(Unit)
+    }
+
+    /** Waits until the latest sign-in's user is the one in-app works for, or it failed: sooner than [settled]. */
+    suspend fun applied() {
+        while (true) {
+            val latest = applying ?: return
+            latest.done.await()
+            // A newer one meanwhile is waited for too.
+            if (applying === latest) return
+        }
+    }
+
+    /** Whether [applied] would wait. */
+    val isApplying: Boolean
+        get() = applying?.done?.isCompleted == false
+
     /** Waits for the latest sign-in, whatever its outcome. */
     suspend fun settled() {
         signingIn?.await()
@@ -233,16 +266,23 @@ internal class Identity(
      * already refreshed. Throws [UserTokenError] when the fetch fails.
      */
     suspend fun refresh(signedIn: SignedInUser, refusedToken: String): String? {
+        if (user === signedIn && signedIn.token != refusedToken) return signedIn.token
         if (fetchUserToken == null) {
             refused(signedIn, refusedToken)
             return null
         }
         if (user !== signedIn) return null
-        if (signedIn.token != refusedToken) return signedIn.token
         return refreshMutex.withLock {
             if (user !== signedIn) return@withLock null
             if (signedIn.token != refusedToken) return@withLock signedIn.token
-            val fresh = fetchToken()
+            val fresh = try {
+                fetchToken()
+            } catch (e: UserTokenError) {
+                // identify() gave one meanwhile.
+                if (user === signedIn && signedIn.token != refusedToken) return@withLock signedIn.token
+                throw e
+            }
+            if (user === signedIn && signedIn.token != refusedToken) return@withLock signedIn.token
             val subject = JwtClaims.subject(fresh)
             if (user !== signedIn || subject == null || subject != signedIn.tokenSubject) return@withLock null
             signedIn.replaceToken(fresh, clock())
@@ -255,6 +295,7 @@ internal class Identity(
      * request as [signedIn] waits ([SignedInUser.waitingForToken]), whether or not they're still signed in.
      */
     fun refused(signedIn: SignedInUser, token: String) {
+        signedIn.lastRefused = token
         if (fetchUserToken == null) signedIn.refusedToken = token
     }
 
@@ -268,9 +309,16 @@ internal class Identity(
         val token = signedIn.token
         val response = call("Bearer $token")
         if (response.code() != 401) return response
-        val fresh = refresh(signedIn, token) ?: return response
-        return if (fresh == token) response else call("Bearer $fresh")
+        val fresh = refresh(signedIn, token)
+        if (fresh == null || fresh == token) {
+            refused(signedIn, token)
+            return response
+        }
+        return call("Bearer $fresh").also { if (it.code() == 401) refused(signedIn, fresh) }
     }
+
+    /** After a 401: whether [signedIn]'s token is still the one refused, not replaced by identify() since. */
+    fun tokenStillRefused(signedIn: SignedInUser): Boolean = signedIn.lastRefused == signedIn.token
 
     private suspend fun fetchToken(): String {
         val fetch = fetchUserToken ?: throw UserTokenError("pass identify() a user token, or set fetchUserToken")
