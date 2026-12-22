@@ -105,6 +105,25 @@ internal class PlacedInboxTest {
         androidx.compose.ui.test.SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.PaneTitle, title)
 
     @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // Measures text as a device does.
+    fun theOptionsButtonIsLevelWithTheTitle() = optionsLevelWithTitle()
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun theOptionsButtonIsLevelWithTheTitleInLargeText() {
+        org.robolectric.RuntimeEnvironment.setFontScale(2f)
+        optionsLevelWithTitle()
+    }
+
+    private fun optionsLevelWithTitle() {
+        show(view(1))
+        val title = rule.onNodeWithText("Message 1", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val options = rule.onNodeWithContentDescription("Options for", substring = true).fetchSemanticsNode().boundsInRoot
+        // Within 2dp of the middle of its line.
+        assertEquals("$title $options", title.center.y, options.center.y, 2 * activity.resources.displayMetrics.density)
+    }
+
+    @Test
     fun withOnlyOlderMessagesLeftItLoadsThemInsteadOfSayingThereAreNone() {
         val asked = ArrayList<(Boolean) -> Unit>()
         more = { asked += it }

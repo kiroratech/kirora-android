@@ -57,6 +57,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -710,6 +711,11 @@ private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWord
     // Worked out again with each update of the inbox, not each time the row is drawn.
     val sent = remember(message, words.language) { sentWhen(message.sentAt, words.language) }
     val toggle = if (message.read) words.markAsUnread else words.markAsRead
+    // The middle of the capitals in the title's first line, in pixels from the top of the row's
+    // content. The unread dot and the options button are centred on it, whatever the text size and font.
+    var titleMiddle by remember { mutableFloatStateOf(0f) }
+    val capitals = with(LocalDensity.current) { TITLE_SIZE.toPx() } * CAPITALS
+    fun Modifier.levelWithTitle(size: Dp) = offset { IntOffset(0, (titleMiddle - size.toPx() / 2).roundToInt()) }
     Row(
         Modifier
             .fillMaxWidth()
@@ -719,8 +725,8 @@ private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWord
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.Top
     ) {
-        Box(Modifier.width(9.dp).padding(top = 7.dp)) {
-            if (!message.read) Box(Modifier.size(9.dp).background(unreadColor, CircleShape))
+        Box(Modifier.width(9.dp)) {
+            if (!message.read) Box(Modifier.levelWithTitle(9.dp).size(9.dp).background(unreadColor, CircleShape))
         }
         Row(Modifier.weight(1f).padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             message.iconUrl?.let { url ->
@@ -746,7 +752,8 @@ private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWord
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         BasicText(
                             message.title,
-                            style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = if (message.read) FontWeight.Medium else FontWeight.Bold),
+                            style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = TITLE_SIZE, lineHeight = 22.sp, fontWeight = if (message.read) FontWeight.Medium else FontWeight.Bold),
+                            onTextLayout = { titleMiddle = it.firstBaseline - capitals / 2 },
                             modifier = Modifier.weight(1f).alignByBaseline()
                         )
                         BasicText(sent, style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.muted, fontSize = 13.sp, lineHeight = 22.sp), modifier = Modifier.alignByBaseline())
@@ -783,7 +790,7 @@ private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWord
                 }
             }
         }
-        IconButton(words.messageOptions(message.title), showOptions, Modifier.offset(y = (-10).dp)) { Glyph(MORE, palette.muted, 20.dp, filled = true) }
+        IconButton(words.messageOptions(message.title), showOptions, Modifier.levelWithTitle(TOUCH)) { Glyph(MORE, palette.muted, 20.dp, filled = true) }
     }
 }
 
@@ -837,6 +844,12 @@ private fun OptionsSheet(message: KiroraInboxMessage, words: InboxWords, actions
         }
     }
 }
+
+/** The size of a message's title in the list. */
+private val TITLE_SIZE = 16.sp
+
+/** How tall a font's capitals are, for its size: close to this in most. */
+private const val CAPITALS = 0.7f
 
 /** Behind the options sheet. */
 private val SCRIM = Color(0x7A0A0C12)
