@@ -1352,6 +1352,7 @@ public class Kirora internal constructor(
         override val linkSchemes: Set<String> get() = options.linkSchemes
         override val handleDeepLink: ((String) -> Boolean)? get() = options.handleDeepLink
         override val wrapperDeepLink: (suspend (String) -> Boolean)? get() = wrapperDeepLinkHandler
+        override val wrapperElementScroller: (suspend (String) -> Boolean)? get() = Companion.wrapperElementScroller
         override val session: InAppSession? get() = manager.session
         override val handleInAppAction: ((KiroraInAppAction) -> Unit)? get() = options.handleInAppAction
         override fun trackFromMessage(name: String, properties: Map<String, Any?>?) = this@Kirora.trackFromMessage(name, properties)
@@ -1890,6 +1891,19 @@ public class Kirora internal constructor(
         }
 
         /**
+         * For the Flutter wrapper, whose widgets Android can't scroll to: [handler] scrolls to the
+         * element a tour's step points at, and answers whether it did. Called on the main thread when
+         * the element is marked in the window in front but not in view, even while its view is hidden.
+         * After 1.5 seconds without an answer, or a `false`, the SDK tries Android's own scrolling.
+         * Null removes it.
+         */
+        @KiroraInternalApi
+        @JvmStatic
+        public fun setWrapperElementScroller(handler: (suspend (elementId: String) -> Boolean)?) {
+            wrapperElementScroller = handler
+        }
+
+        /**
          * For the React Native and Flutter wrappers ("Push at launch"): call from native code at app
          * launch, before the client exists. Android's push handling (the FCM service and the tap
          * activity) is in the manifest, so it already works without a client; this makes the link
@@ -1923,6 +1937,7 @@ public class Kirora internal constructor(
         public fun wrapperDetached() {
             wrapperDeepLinkHandler = null
             wrapperForegroundHandler = null
+            wrapperElementScroller = null
             if (wrapperCallbacksSet.isCompleted) wrapperCallbacksSet = CompletableDeferred()
         }
 
@@ -2009,6 +2024,9 @@ public class Kirora internal constructor(
 
         @Volatile
         internal var wrapperForegroundHandler: (suspend (Map<String, String>) -> Boolean)? = null
+
+        @Volatile
+        internal var wrapperElementScroller: (suspend (String) -> Boolean)? = null
 
 
         /** True when the push data carries `kirora: "true"`: a Kirora push. */
@@ -2202,6 +2220,7 @@ public class Kirora internal constructor(
             foregroundHandler = null
             wrapperDeepLinkHandler = null
             wrapperForegroundHandler = null
+            wrapperElementScroller = null
             launchIntegration = false
             wrapperCallbacksSet = CompletableDeferred()
             processLifecycle = { AppLifecycle.get() }

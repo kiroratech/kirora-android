@@ -49,6 +49,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowLooper
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
@@ -66,6 +67,9 @@ internal class IntegrationReviewTest {
     fun tearDown() {
         scope.cancel()
         InAppElements.screen = null
+        InAppPlacements.onInView = null
+        // Past the time a removed placement is kept for, as the registry is shared by every test.
+        ShadowLooper.idleMainLooper(InAppPlacements.RETURN_MS, TimeUnit.MILLISECONDS)
         InAppPlacements.shown.clear()
     }
 
@@ -116,6 +120,68 @@ internal class IntegrationReviewTest {
         rule.waitForIdle()
         val words = rule.onNodeWithText("Free delivery this week", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         assertTrue("the words are drawn: $words", words.height > 0f && words.width > 0f)
+    }
+
+    /** As React Native and Flutter lay out: children get exact sizes, and are never asked for theirs. */
+    private class FixedLayout(activity: Activity) : ViewGroup(activity) {
+        override fun requestLayout() = Unit
+        override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) = Unit
+        fun place(child: View, width: Int, height: Int) {
+            child.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            child.layout(0, 0, width, height)
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE) // Wraps text as a device does.
+    fun aWrapperIsToldTheHeightAMessageNeeds() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val box = FixedLayout(activity)
+        activity.setContentView(box)
+        ShadowLooper.idleMainLooper()
+        val heights = ArrayList<Int>()
+        val seen = ArrayList<Boolean>()
+        InAppPlacements.onInView = { _, inView -> seen.add(inView) }
+        val placement = KiroraPlacementView(activity).apply {
+            placementId = "wrapped"
+            onHeightChange = { heights.add(it) }
+        }
+        box.addView(placement)
+        // Far enough for the next frames, which draw what changed.
+        fun settle() = repeat(3) { rule.waitForIdle(); ShadowLooper.idleMainLooper(50, TimeUnit.MILLISECONDS) }
+        try {
+            box.place(placement, 300, 0)
+            settle()
+            assertEquals("no message", listOf(0), heights)
+
+            InAppPlacements.shown["wrapped"] = inline("wrapped", "Free delivery this week on every order", times = 3)
+            settle()
+            val wide = heights.last()
+            assertTrue("$heights", wide > 0 && heights.size == 2)
+            assertEquals("its own size is the wrapper's to set", 0, placement.height)
+            assertTrue("no room, so not in view: $seen", true !in seen)
+
+            box.place(placement, 60, 0)
+            settle()
+            assertTrue("narrower, so taller: $heights", heights.last() > wide)
+
+            box.place(placement, 300, wide)
+            settle()
+            assertEquals(wide, heights.last())
+            assertEquals("in view once it has room", true, seen.lastOrNull())
+
+            // Set while a message is there: told at once.
+            val again = ArrayList<Int>()
+            placement.onHeightChange = { again.add(it) }
+            settle()
+            assertEquals(listOf(wide), again)
+
+            InAppPlacements.shown.remove("wrapped")
+            settle()
+            assertEquals("gone", listOf(wide, 0), again)
+        } finally {
+            box.removeAllViews()
+        }
     }
 
     // ---- 3: the SDK's views on a screen without Compose's owners -----------------------------

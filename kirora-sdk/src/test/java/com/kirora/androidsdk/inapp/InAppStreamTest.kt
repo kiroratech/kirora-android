@@ -2058,7 +2058,10 @@ internal class InAppStreamTest : KiroraTestBase() {
         waitUntil(message = "session") { kirora.inApp?.session != null }
         val session = kirora.session
         val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
+        val askedToScroll = java.util.concurrent.CopyOnWriteArrayList<String>()
+        var scroll: () -> Boolean = { false }
         val presenter = com.kirora.androidsdk.inapp.ui.InAppScreens(context as android.app.Application, object : com.kirora.androidsdk.inapp.ui.ScreensClient {
+            override val wrapperElementScroller: suspend (String) -> Boolean = { askedToScroll.add(it); scroll() }
             override var visitId: String? = null
             override var visitFile: java.io.File? = null
             override val linkSchemes = emptySet<String>()
@@ -2123,7 +2126,18 @@ internal class InAppStreamTest : KiroraTestBase() {
         third.press()
         pump { thirdShown.isCompleted }
 
-        // Its element gone: it waits 5 seconds, then ends for the visit.
+        // Scrolled away in Flutter, which hides its marker: the plugin is asked to scroll back to it.
+        assertTrue("never asked while it's in view or not there: $askedToScroll", askedToScroll.isEmpty())
+        b.visibility = android.view.View.INVISIBLE
+        pump { com.kirora.androidsdk.ui.InAppElements.bounds("b") == null }
+        scroll = { b.visibility = android.view.View.VISIBLE; true }
+        assertTrue(presenter.readyIn(delivery)!! in 1L..5_000L)
+        pump { com.kirora.androidsdk.ui.InAppElements.bounds("b") != null }
+        assertEquals(listOf("b"), askedToScroll.toList())
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
+        assertEquals(0L, presenter.readyIn(delivery))
+
+        // Its element gone: it waits 5 seconds from now, then ends for the visit.
         (b.parent as android.view.ViewGroup).removeView(b)
         pump { com.kirora.androidsdk.ui.InAppElements.bounds("b") == null }
         assertTrue(presenter.readyIn(delivery)!! in 1L..5_000L)

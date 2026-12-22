@@ -82,6 +82,30 @@ internal class DeviceSecretTest : KiroraTestBase() {
     }
 
     @Test
+    fun onlyKirorasOwn204EndsTheRemoval() = runBlocking {
+        val first = start(push)
+        first.identify(token)
+        // A proxy's page, sent as a success.
+        fake.deleteResponder = { Response.success(200, Unit) }
+        first.logout()
+        assertEquals(1, fake.deviceDeletions.size)
+        first.destroy()
+
+        fake.deleteResponder = null
+        start(push, clearQueue = false)
+        waitUntil(message = "the retry") { fake.deviceDeletions.size == 2 }
+    }
+
+    @Test
+    fun theWrappersElementScrollerGoesWithItsEngine() {
+        val scroller: suspend (String) -> Boolean = { true }
+        Kirora.setWrapperElementScroller(scroller)
+        assertEquals(scroller, Kirora.wrapperElementScroller)
+        Kirora.wrapperDetached()
+        assertEquals(null, Kirora.wrapperElementScroller)
+    }
+
+    @Test
     fun aPendingDetachIsDroppedAfter24HoursFromTheSignOut() = runBlocking {
         val first = start(push)
         first.identify(token)

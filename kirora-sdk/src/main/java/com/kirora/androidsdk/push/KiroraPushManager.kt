@@ -485,7 +485,8 @@ internal class KiroraPushManager(
         val error: KiroraApiError? = try {
             val response = apiService.deleteDevice(cleanup.installationId, cleanup.lastSeenAt, cleanup.authorization)
             when {
-                response.isSuccessful -> null
+                // Kirora's only success. Another, such as a proxy's 200 page, isn't Kirora's answer.
+                response.code() == 204 -> null
                 // The user registered this device again since: that registration stays, and Kirora
                 // detached only the older ones. Nothing left to retry.
                 response.code() == 409 -> {
@@ -511,8 +512,8 @@ internal class KiroraPushManager(
             KiroraLogger.d("Detached this device from the signed-out user.")
             return
         }
-        // A network error (status 0), 429 or 5xx is worth repeating, and so is a refusal without
-        // Kirora's own code: a Wi-Fi sign-in page or a proxy answered. Kirora's own refusal is final.
+        // A network error (status 0), 429 or 5xx is worth repeating, and so is any other answer
+        // without Kirora's own code: a Wi-Fi sign-in page or a proxy gave it. Kirora's own refusal is final.
         if (error.status != 0 && !error.retryable && error.code != null) {
             finish(cleanup)
             KiroraLogger.e("Couldn't detach this device from the signed-out user: HTTP ${error.status}")

@@ -33,10 +33,10 @@ need to do anything to upgrade.
 - `handleDeepLink` is also called for in-app and inbox message links.
 
 ### Fixed
-- **Signing out behind a Wi-Fi sign-in page.** If the page answered in Kirora's place with an error
-  such as 403, the SDK stopped trying to remove the user's push registration, so the device could
-  still get their notifications. It now tries again for up to 24 hours, as for other network
-  problems. **Action:** none.
+- **Signing out behind a Wi-Fi sign-in page.** If the page answered in Kirora's place, the SDK
+  stopped trying to remove the user's push registration, so the device could still get their
+  notifications. It now tries again for up to 24 hours, until Kirora itself answers.
+  **Action:** none.
 
 ## 0.1.0 (2026-11-23)
 

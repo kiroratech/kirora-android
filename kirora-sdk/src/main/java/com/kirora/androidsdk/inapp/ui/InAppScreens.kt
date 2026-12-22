@@ -33,6 +33,7 @@ import com.kirora.androidsdk.ui.InAppElements
 import com.kirora.androidsdk.ui.InAppInboxUi
 import com.kirora.androidsdk.ui.InAppPlacements
 import com.kirora.androidsdk.utils.KiroraLogger
+import com.kirora.androidsdk.utils.askWrapper
 import com.kirora.androidsdk.utils.booleanField
 import com.kirora.androidsdk.utils.longField
 import java.io.File
@@ -56,6 +57,8 @@ internal interface ScreensClient {
     val handleDeepLink: ((String) -> Boolean)?
     /** The React Native or Flutter plugin's link handler, which answers later. */
     val wrapperDeepLink: (suspend (String) -> Boolean)? get() = null
+    /** The Flutter plugin's, which scrolls its own screen to an element. */
+    val wrapperElementScroller: (suspend (String) -> Boolean)? get() = null
     val handleInAppAction: ((KiroraInAppAction) -> Unit)?
     /** An event a message's `track` action records: it never counts for a trigger (format 4.5). */
     fun trackFromMessage(name: String, properties: Map<String, Any?>?)
@@ -200,7 +203,10 @@ internal class InAppScreens(
             kept.elementSince = null
             return null
         }
-        if (delivery.mode != "tooltip" || elementOf(delivery, stepId) in InAppElements.present) return 0L
+        if (delivery.mode != "tooltip" || elementOf(delivery, stepId) in InAppElements.present) {
+            kept.elementSince = null
+            return 0L
+        }
         if (stepId == delivery.message.steps.first().id) return null
         val since = kept.elementSince ?: elapsed().also {
             kept.elementSince = it
@@ -227,7 +233,12 @@ internal class InAppScreens(
         val element = elementOf(delivery, stepId) ?: return
         main.launch {
             while (kept.elementSince != null && this@InAppScreens.kept[delivery.messageId] === kept) {
-                if (InAppElements.scrollTo(element)) return@launch
+                if (InAppElements.isMarked(element)) {
+                    val scroller = client.wrapperElementScroller
+                    if (scroller == null || !askWrapper(scroller, element)) InAppElements.scrollTo(element)
+                    InAppElements.refreshSoon()
+                    return@launch
+                }
                 delay(200)
             }
         }

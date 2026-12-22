@@ -94,6 +94,11 @@ internal object InAppElements {
         return null
     }
 
+    /** Whether [elementId] is marked in the window in front, in view or not, even while its view is hidden. */
+    fun isMarked(elementId: String): Boolean =
+        composed.entries.any { it.value.first == elementId && onScreen(it.key.view) } ||
+            views.entries.toList().any { (view, id) -> id == elementId && onScreen(view) }
+
     /** Scrolls the screen in front to [elementId], if it's there but out of view. False when it isn't there. */
     fun scrollTo(elementId: String): Boolean {
         composed.entries.firstOrNull { it.value.first == elementId && onScreen(it.key.view) }?.let { (node, _) ->

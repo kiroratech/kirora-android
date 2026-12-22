@@ -20,6 +20,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import com.kirora.androidsdk.KiroraInternalApi
 import com.kirora.androidsdk.inapp.MessageDisplay
 import com.kirora.androidsdk.inapp.ui.MessageFrame
 import com.kirora.androidsdk.inapp.ui.onceLoaded
@@ -140,6 +141,63 @@ public class KiroraPlacementView @JvmOverloads constructor(
             placement.value = value
         }
 
+    /**
+     * For the React Native and Flutter wrappers, whose layouts give this view a size and don't ask
+     * for the one it wants: told on the main thread the height, in pixels, that the message needs at
+     * this view's width, whatever height the view has. 0 while there is no message or its HTML is
+     * loading. Told when it's set, then each time the height changes. While it's set, the message is
+     * laid out at its full height, and this view shows as much of it as fits.
+     */
+    @KiroraInternalApi
+    public var onHeightChange: ((Int) -> Unit)? = null
+        set(value) {
+            field = value
+            toldHeight = null
+            requestLayout()
+            fitSoon()
+        }
+
+    private var toldHeight: Int? = null
+    private var fitting = false
+    private val fit = Runnable {
+        fitting = false
+        fitMessage()
+    }
+
+    /** Once for all that changed, and after any layout under way. */
+    private fun fitSoon() {
+        if (onHeightChange != null && !fitting) fitting = post(fit)
+    }
+
+    /** Lays the message out again, as a wrapper's layout won't, and tells its height if it's new. */
+    private fun fitMessage() {
+        val tell = onHeightChange ?: return
+        if (isAttachedToWindow && width > 0 && isLayoutRequested) {
+            measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
+            layout(left, top, right, bottom)
+        }
+        val wanted = if (width > 0) getChildAt(0).measuredHeight else 0
+        if (wanted == toldHeight) return
+        toldHeight = wanted
+        tell(wanted)
+    }
+
+    override fun requestLayout() {
+        super.requestLayout()
+        // Also called while the view is being made, before its own fields are.
+        if (isAttachedToWindow) fitSoon()
+    }
+
+    override fun measureChildWithMargins(child: View, parentWidthSpec: Int, widthUsed: Int, parentHeightSpec: Int, heightUsed: Int) {
+        val heightSpec = if (onHeightChange == null) parentHeightSpec else MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        super.measureChildWithMargins(child, parentWidthSpec, widthUsed, heightSpec, heightUsed)
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        fitSoon()
+    }
+
     init {
         context.obtainStyledAttributes(attrs, R.styleable.KiroraPlacementView, defStyleAttr, 0).apply {
             try {
@@ -160,6 +218,8 @@ public class KiroraPlacementView @JvmOverloads constructor(
         // A screen without Compose's owners (FlutterActivity, a plain Activity) gets the SDK's own.
         InAppViewOwners.ensure(this)
         super.onAttachedToWindow()
+        // What changed while it was off the window asked for a layout that never came.
+        fitSoon()
     }
 }
 

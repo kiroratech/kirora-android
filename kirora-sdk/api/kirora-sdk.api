@@ -88,6 +88,7 @@ public final class com/kirora/androidsdk/Kirora {
 	public static synthetic fun setPushEnabledAsync$default (Lcom/kirora/androidsdk/Kirora;ZLkotlin/jvm/functions/Function0;ILjava/lang/Object;)V
 	public final fun setTrackingConsent (Z)V
 	public static final fun setWrapperCallbacks (Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;)V
+	public static final fun setWrapperElementScroller (Lkotlin/jvm/functions/Function2;)V
 	public static final fun setWrapperSdk (Ljava/lang/String;Ljava/lang/String;)Z
 	public final fun showMessage (Ljava/lang/String;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun showMessageAsync (Ljava/lang/String;)V
@@ -109,6 +110,7 @@ public final class com/kirora/androidsdk/Kirora$Companion {
 	public final fun isKiroraPush (Ljava/util/Map;)Z
 	public final fun setForegroundNotificationHandler (Lkotlin/jvm/functions/Function1;)V
 	public final fun setWrapperCallbacks (Lkotlin/jvm/functions/Function2;Lkotlin/jvm/functions/Function2;)V
+	public final fun setWrapperElementScroller (Lkotlin/jvm/functions/Function2;)V
 	public final fun setWrapperSdk (Ljava/lang/String;Ljava/lang/String;)Z
 	public final fun wrapperDetached ()V
 }
@@ -485,7 +487,10 @@ public final class com/kirora/androidsdk/ui/KiroraPlacementView : android/widget
 	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;)V
 	public fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;I)V
 	public synthetic fun <init> (Landroid/content/Context;Landroid/util/AttributeSet;IILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public final fun getOnHeightChange ()Lkotlin/jvm/functions/Function1;
 	public final fun getPlacementId ()Ljava/lang/String;
+	public fun requestLayout ()V
+	public final fun setOnHeightChange (Lkotlin/jvm/functions/Function1;)V
 	public final fun setPlacementId (Ljava/lang/String;)V
 }
 
