@@ -254,6 +254,10 @@ kirora.setTrackingConsent(userGrantedBehaviouralTracking)
 Withdrawing tracking consent stops collection and sending, and deletes queued events, app
 opens and the visit.
 
+In-app messages still show without tracking consent. The SDK then sends only what the customer
+enters: survey answers, and clicks that save a choice. It doesn't report views, other clicks or
+dismissals.
+
 Push consent is saved on the server, so await it and handle failure before showing the
 choice as saved:
 
@@ -366,6 +370,117 @@ return true if you handled the link, or the SDK opens it. Dangerous schemes are 
 `allowedLinkSchemes` limits only what the SDK opens, **not the URLs your callback
 receives**: validate every URL your router accepts, and treat push data as untrusted.
 
+## In-app messages and the inbox
+
+From 0.2.0, the SDK shows the in-app messages and inbox messages your workspace sends to the
+signed-in user: modals, banners, full-screen messages, tooltips, inline messages and surveys.
+Nothing is shown until someone is signed in with `identify()`. They follow your workspace's
+in-app setting. To turn them off in this app, pass `inApp = KiroraInAppOptions(enabled = false)`.
+Survey answers that haven't been sent are kept, and are sent when you turn in-app messages back on.
+`logout()` deletes them.
+
+Modals, banners and full-screen messages need no code: the SDK draws them over the screen in
+front. The SDK includes the Jetpack Compose libraries it needs, and your screens can use Views,
+Compose or both.
+
+If a message has screen rules, they match the name you give `kirora.trackScreenView("Checkout")`.
+Call it on each screen.
+
+### Inline messages
+
+An inline message is drawn in your own layout, where you put a placement with the ID you choose in
+the dashboard. It takes no space while there is no message.
+
+```kotlin
+// Compose, including inside a LazyColumn or a scrolling Column
+KiroraPlacement("home-top", Modifier.fillMaxWidth())
+```
+
+```xml
+<!-- Views, including inside a ScrollView or RecyclerView -->
+<com.kirora.androidsdk.ui.KiroraPlacementView
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    app:kiroraPlacementId="home-top" />
+```
+
+### Tooltips
+
+A tooltip points at an element on the screen in front. Mark the element with the ID you use in
+the dashboard: `Modifier.kiroraElement("checkout-button")` in Compose, or
+`KiroraElements.setElementId(view, "checkout-button")` for a View.
+
+### The inbox
+
+`KiroraInboxButton()` (Compose) or `KiroraInboxButtonView` (Views) shows your workspace's inbox
+icon with the unread count, and opens the inbox. To use your own button, call
+`kirora.openInbox()` and read the count from `addInboxListener`.
+
+To show the inbox in your own screen or tab, use `KiroraInbox()` (Compose) or `KiroraInboxView`
+(Views). It fills the space you give it and scrolls by itself. It has no title, since your screen has
+its own. It shows nothing when nobody is signed in or in-app is off:
+
+```kotlin
+KiroraInbox(Modifier.fillMaxSize())
+```
+
+To change how the button and inbox look, set `inboxTheme`. What you set wins over your workspace's
+theme, and what you leave out keeps it. In-app messages don't change.
+
+```kotlin
+KiroraOptions(
+    clientKey = "kirora_pk_...",
+    inboxTheme = KiroraInboxTheme(
+        colors = mapOf("accent" to KiroraInboxTheme.Color(light = "#0A7F5A", dark = "#5FD3AE")),
+        fontFamily = "inter",   // res/font/inter.ttf, or a font family on the device
+        baseFontSize = 17,      // 12 to 20
+        mode = KiroraInboxTheme.Mode.SYSTEM
+    )
+)
+```
+
+Call `kirora.setInboxTheme(theme)` to change it later, such as when the customer uses your app's
+own dark-mode switch. An open inbox changes at once, and `null` goes back to your workspace's theme.
+`borderRadius` and `shadow` change the panel only on wide screens, because it fills a phone's
+screen. If your build shrinks resources, keep a font you name here with
+`tools:keep="@font/inter"` in `res/raw/keep.xml`.
+
+The inbox first loads the newest 100 messages, and loads older ones when the customer scrolls to the
+end. `unreadCount` always covers the whole inbox.
+
+To draw your own list, take the messages from `addInboxListener`. Then use `openInboxMessage`,
+`markInboxMessageRead`, `markAllInboxMessagesRead` and `deleteInboxMessage`. At the end of the list,
+call `fetchNextInboxPage()` while the listener's `hasMore` is true.
+
+### Links, actions and events
+
+- Message links open `https` addresses and the schemes you list in `linkSchemes`. They go
+  through `handleDeepLink` first, as push links do. A link that opens a screen of your app needs
+  `<category android:name="android.intent.category.BROWSABLE" />` in that screen's intent filter.
+  When your app opens a link from the inbox that `openInbox()` shows, the inbox closes. A
+  `KiroraInbox` in your own screen stays open.
+- When a message runs an app action, such as opening your chat, the SDK calls `handleInAppAction`.
+- `showMessage(campaignId)` asks Kirora for a campaign's message now, such as from a "Give feedback"
+  button.
+- A message can ask for a Google Play rating only if your app includes
+  `com.google.android.play:review`.
+- Messages with custom HTML show only with `allowCustomHtml = true`.
+- `addInAppListener` tells you when a message is shown, clicked, dismissed or fails, for your own
+  analytics.
+- `pauseInApp()` and `resumeInApp()` hold back new messages, for a screen such as checkout. To
+  hold them back from the start, for a splash screen, pass
+  `inApp = KiroraInAppOptions(startPaused = true)`.
+
+### Troubleshooting
+
+- **Nothing shows:** check that someone is signed in, that in-app is on for the workspace, and that
+  the message's screen rules match. With `logLevel = LogLevel.DEBUG`, the SDK logs connection
+  problems and messages it couldn't read. `addInAppListener` hears a message that failed, with the
+  reason.
+- **An inline message doesn't show:** check that the placement ID matches the dashboard exactly,
+  and that the placement is on the screen in front.
+- **A tooltip doesn't show:** the element must be on the screen in front and visible.
+
 ## State and errors
 
 ```kotlin
@@ -386,16 +501,23 @@ kirora.getStateAsync { state ->
 | Save push consent | `setPushConsent(granted)` | `setPushConsentAsync(granted) { error -> }`; null means saved. |
 | Read push status | `getPushStatus()` | `getPushStatusAsync(callback)` |
 | Turn device push on or off | `setPushEnabled(enabled)` | `setPushEnabledAsync(enabled, onComplete)` |
+| Show an on-demand message | `showMessage(campaignId)` | `showMessageAsync(campaignId) { error -> }` |
+| Mark an inbox message read or unread | `markInboxMessageRead(messageId, read)` | `markInboxMessageReadAsync(messageId, read) { error -> }` |
+| Mark every inbox message read | `markAllInboxMessagesRead()` | `markAllInboxMessagesReadAsync { error -> }` |
+| Delete an inbox message | `deleteInboxMessage(messageId)` | `deleteInboxMessageAsync(messageId) { error -> }` |
+| Load older inbox messages | `fetchNextInboxPage()` | `fetchNextInboxPageAsync { error -> }` |
 
 `KiroraError` is the base exception. `UserTokenError` is a token that couldn't be
 obtained; `KiroraApiError` has `status`, `code`, `retryAfterMs` and `retryable`. Don't
-swallow coroutine cancellation. Only callbacks documented as such run on the main thread.
+swallow coroutine cancellation. Only callbacks documented as such run on the main thread. The
+in-app and inbox callbacks do; their `error` is null when the call worked.
 
 ## Data and storage
 
 The user token is kept in memory only. Queued events and their owners are stored in a
 Room database in the app's private storage; preferences hold installation, consent, visit
-and push registration state. Storage is kept per client key and API, excluded from
+and push registration state. In-app messages, the inbox and unsent survey answers are kept in
+private files. Storage is kept per client key and API, excluded from
 backup, and isn't encrypted by the SDK.
 
 Each event's context holds: the visit (`sessionId`), `locale`, `timezone`, a random
