@@ -33,8 +33,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -261,3 +263,9 @@ private fun gradientBrush(gradient: Gradient, palette: Palette): Brush = object 
 }
 
 internal fun direction(rtl: Boolean) = if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+
+/** The middle of the capitals on a line with this [baseline]: what a control beside the words is centred on. */
+internal fun Density.middleOfCapitals(baseline: Float, fontSize: TextUnit): Float = baseline - fontSize.toPx() * CAPITALS / 2
+
+/** How tall a font's capitals are, for its size: close to this in most. */
+private const val CAPITALS = 0.7f

@@ -124,6 +124,27 @@ internal class IntegrationReviewTest {
         assertTrue("the words are drawn: $words", words.height > 0f && words.width > 0f)
     }
 
+    @Test
+    fun theSystemBarsShowWhatIsBehindThem() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        fun darkIconsOver(color: androidx.compose.ui.graphics.Color, lightApp: Boolean): Boolean {
+            val controller = androidx.core.view.WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            controller.isAppearanceLightStatusBars = lightApp
+            val dialog = com.kirora.androidsdk.inapp.ui.inAppWindow(activity, "test", {}, {}) { com.kirora.androidsdk.inapp.ui.BarIconsOver(color) }
+            dialog.show()
+            settle()
+            val window = dialog.window!!
+            assertTrue("draws behind them", window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS != 0)
+            return androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightStatusBars.also { dialog.dismiss() }
+        }
+        val dim = androidx.compose.ui.graphics.Color(0x80000000)
+        assertEquals("a white message", true, darkIconsOver(androidx.compose.ui.graphics.Color.White, lightApp = false))
+        assertEquals("a dark one", false, darkIconsOver(androidx.compose.ui.graphics.Color.Black, lightApp = true))
+        assertEquals("a dimmed light app", false, darkIconsOver(dim, lightApp = true))
+        assertEquals("a light app, not dimmed", true, darkIconsOver(androidx.compose.ui.graphics.Color.Transparent, lightApp = true))
+        assertEquals("a dark app, not dimmed", false, darkIconsOver(androidx.compose.ui.graphics.Color.Transparent, lightApp = false))
+    }
+
     /** Far enough for the next frames, which draw what changed. */
     private fun settle() = repeat(3) {
         rule.waitForIdle()

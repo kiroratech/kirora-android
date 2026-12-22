@@ -6,6 +6,7 @@ import android.os.Build
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
+import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
@@ -13,8 +14,15 @@ import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.graphics.Color as ComposeColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -220,13 +228,34 @@ internal class OverlayHost(
     }
 }
 
+/** Told the colour the SDK's window puts behind the system bars. */
+private val LocalBehindBars = staticCompositionLocalOf<(ComposeColor) -> Unit> { {} }
+
+/** Makes the system bars' icons dark or light, to show on [color] over the app's screen. */
+@Composable
+internal fun BarIconsOver(color: ComposeColor) {
+    val tell = LocalBehindBars.current
+    SideEffect { tell(color) }
+}
+
 /**
  * A transparent window over [activity], edge to edge so its content keeps to the safe area
  * itself (format 5.1), resized for the keyboard. [back] runs on the back gesture.
  */
-internal fun inAppWindow(activity: Activity, what: String, back: () -> Unit, failed: () -> Unit, content: @androidx.compose.runtime.Composable () -> Unit): ComponentDialog {
+internal fun inAppWindow(activity: Activity, what: String, back: () -> Unit, failed: () -> Unit, content: @Composable () -> Unit): ComponentDialog {
     val dialog = ComponentDialog(activity, R.style.Kirora_InAppWindow)
-    val view = GuardedComposeView(dialog.context, what, { failed() }, lifecycle = (activity as? LifecycleOwner)?.lifecycle, content = content)
+    // A light screen has dark icons.
+    val app = if (activity.window.bars().isAppearanceLightStatusBars) ComposeColor.White else ComposeColor.Black
+    val behindBars: (ComposeColor) -> Unit = { color ->
+        val light = color.compositeOver(app).luminance() > 0.5f
+        dialog.window?.bars()?.apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+    val view = GuardedComposeView(dialog.context, what, { failed() }, lifecycle = (activity as? LifecycleOwner)?.lifecycle) {
+        CompositionLocalProvider(LocalBehindBars provides behindBars, content = content)
+    }
     dialog.setContentView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     dialog.setCancelable(false)
     dialog.window?.apply {
@@ -235,7 +264,9 @@ internal fun inAppWindow(activity: Activity, what: String, back: () -> Unit, fai
         @Suppress("DEPRECATION")
         statusBarColor = Color.TRANSPARENT
         @Suppress("DEPRECATION")
-        navigationBarColor = Color.TRANSPARENT
+        // Before Android 8 its icons are always white, so they need something dark behind them.
+        navigationBarColor = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Color.TRANSPARENT else NAVIGATION_SHADE
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) isNavigationBarContrastEnforced = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             attributes = attributes.apply { layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES }
         }
@@ -247,3 +278,7 @@ internal fun inAppWindow(activity: Activity, what: String, back: () -> Unit, fai
     })
     return dialog
 }
+
+private fun Window.bars() = WindowCompat.getInsetsController(this, decorView)
+
+private const val NAVIGATION_SHADE = 0x66000000

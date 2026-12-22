@@ -141,6 +141,7 @@ internal fun ModalContent(display: MessageDisplay, shown: MutableTransitionState
     val animation = display.message.animation
     val dark = isSystemInDarkTheme()
     val cover = if (filling) Palette(display.message.theme, dark).background else Color(settings.overlay)
+    BarIconsOver(cover)
     Box(Modifier.fillMaxSize().semantics { paneTitle = display.words.messageWindow }.onceLoaded(display)) {
         AnimatedVisibility(shown, enter = fadeIn(tween(TRANSITION_MS)), exit = fadeOut(tween(TRANSITION_MS))) {
             Box(

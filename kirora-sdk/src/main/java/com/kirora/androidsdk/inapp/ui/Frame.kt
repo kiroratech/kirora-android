@@ -146,8 +146,11 @@ internal fun MessageFrame(
                 var boxHeight by remember { mutableIntStateOf(0) }
                 var boxMax by remember { mutableIntStateOf(Int.MAX_VALUE) }
                 val margin = with(LocalDensity.current) { 24.dp.roundToPx() }
+                // Until it's first measured, a scroll says there's no end to it.
+                val measured = scroll.maxValue != Int.MAX_VALUE
                 LaunchedEffect(scroll.maxValue, canPin, boxHeight, boxMax) {
                     when {
+                        !measured -> Unit
                         canPin && scroll.maxValue > 0 -> pinned = true
                         // Back in line once the words fit with room to spare, so a moment's
                         // scrolling while the message first lays out doesn't pin them for good.
@@ -171,7 +174,7 @@ internal fun MessageFrame(
                             StepContent(display, calm, filling, scroll, without = if (pin) trailing else 0)
                         }
                         // While there's more below, the words' last 40 fade into the message's colour.
-                        if (scroll.canScrollForward) {
+                        if (measured && scroll.canScrollForward) {
                             val under = palette.color(fill) ?: palette.background
                             Box(
                                 Modifier

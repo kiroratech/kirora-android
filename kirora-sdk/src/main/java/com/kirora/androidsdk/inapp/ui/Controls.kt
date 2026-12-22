@@ -56,7 +56,9 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.FirstBaseline
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -84,6 +86,7 @@ import com.kirora.androidsdk.inapp.ANSWER_MAX
 import com.kirora.androidsdk.inapp.Component
 import com.kirora.androidsdk.inapp.Option
 import com.kirora.androidsdk.inapp.Questions
+import kotlin.math.roundToInt
 
 /** A question's label above it, marked when required, where it asks for one (correction 16). */
 @Composable
@@ -803,6 +806,7 @@ internal fun MessageCheckbox(checkbox: Component.Checkbox, modifier: Modifier) {
             val shape = RoundedCornerShape(6.dp)
             Box(
                 Modifier
+                    .alignBy { it.measuredHeight / 2 }
                     .size(24.dp)
                     .clip(shape)
                     .background(if (ticked) palette.accent else Color.Transparent, shape)
@@ -812,11 +816,14 @@ internal fun MessageCheckbox(checkbox: Component.Checkbox, modifier: Modifier) {
                 if (ticked) Tick(palette.buttonText, Modifier.size(16.dp), width = 2.6f)
             }
             Spacer(Modifier.width(12.dp))
+            val density = LocalDensity.current
+            // Level with the box, whichever is taller.
+            val words = Modifier.alignBy { density.middleOfCapitals(it[FirstBaseline].toFloat(), style.fontSize).roundToInt() }
             val spans = checkbox.spans
             if (spans != null) {
-                BasicText(spans(spans, checkbox.id ?: checkbox.questionId, checkbox.style.uppercase, palette, display), style = style)
+                BasicText(spans(spans, checkbox.id ?: checkbox.questionId, checkbox.style.uppercase, palette, display), style = style, modifier = words)
             } else {
-                BasicText(checkbox.style.transform(checkbox.label), style = style)
+                BasicText(checkbox.style.transform(checkbox.label), style = style, modifier = words)
             }
         }
         Problem(checkbox.questionId, checkbox = true)

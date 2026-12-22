@@ -213,12 +213,13 @@ internal fun InboxPanel(view: InboxView, actions: InboxActions) {
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.5f))
+                .background(PANEL_COVER)
                 // Not clickable: TalkBack would read the whole panel as one button. It has a Close button.
                 .pointerInput(actions) { detectTapGestures { actions.close() } },
             contentAlignment = Alignment.Center
         ) {
             val wide = maxWidth >= 640.dp
+            BarIconsOver(if (wide) PANEL_COVER else palette.background)
             val panel = if (wide) {
                 val corners = RoundedCornerShape(look.theme.borderRadius.dp)
                 Modifier.windowInsetsPadding(WindowInsets.safeDrawing).widthIn(max = 420.dp).heightIn(max = 660.dp).fillMaxWidth().shadow(look.shadow.elevation, corners).clip(corners)
@@ -711,10 +712,9 @@ private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWord
     // Worked out again with each update of the inbox, not each time the row is drawn.
     val sent = remember(message, words.language) { sentWhen(message.sentAt, words.language) }
     val toggle = if (message.read) words.markAsUnread else words.markAsRead
-    // The middle of the capitals in the title's first line, in pixels from the top of the row's
-    // content. The unread dot and the options button are centred on it, whatever the text size and font.
+    // The unread dot and the options button are centred on the title's first line.
     var titleMiddle by remember { mutableFloatStateOf(0f) }
-    val capitals = with(LocalDensity.current) { TITLE_SIZE.toPx() } * CAPITALS
+    val density = LocalDensity.current
     fun Modifier.levelWithTitle(size: Dp) = offset { IntOffset(0, (titleMiddle - size.toPx() / 2).roundToInt()) }
     Row(
         Modifier
@@ -752,8 +752,8 @@ private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWord
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         BasicText(
                             message.title,
-                            style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = TITLE_SIZE, lineHeight = 22.sp, fontWeight = if (message.read) FontWeight.Medium else FontWeight.Bold),
-                            onTextLayout = { titleMiddle = it.firstBaseline - capitals / 2 },
+                            style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = if (message.read) FontWeight.Medium else FontWeight.Bold),
+                            onTextLayout = { titleMiddle = density.middleOfCapitals(it.firstBaseline, 16.sp) },
                             modifier = Modifier.weight(1f).alignByBaseline()
                         )
                         BasicText(sent, style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.muted, fontSize = 13.sp, lineHeight = 22.sp), modifier = Modifier.alignByBaseline())
@@ -845,11 +845,8 @@ private fun OptionsSheet(message: KiroraInboxMessage, words: InboxWords, actions
     }
 }
 
-/** The size of a message's title in the list. */
-private val TITLE_SIZE = 16.sp
-
-/** How tall a font's capitals are, for its size: close to this in most. */
-private const val CAPITALS = 0.7f
+/** Behind the panel. */
+private val PANEL_COVER = Color(0x80000000)
 
 /** Behind the options sheet. */
 private val SCRIM = Color(0x7A0A0C12)
