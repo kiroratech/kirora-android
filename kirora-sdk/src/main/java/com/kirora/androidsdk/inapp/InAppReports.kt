@@ -49,7 +49,7 @@ internal class InAppReports(
      * One report waiting, with the user it belongs to. [own]: a click that saves a choice to the
      * contact. [withdrawals]: how often tracking consent had been withdrawn when it was made.
      */
-    private class Waiting(val owner: String, val report: JsonObject, val own: Boolean, val withdrawals: Int = 0)
+    private class WaitingReport(val owner: String, val report: JsonObject, val own: Boolean, val withdrawals: Int = 0)
 
     /** How often tracking consent was withdrawn in this run: reports from before the last are never sent. */
     private val withdrawals = AtomicInteger()
@@ -58,7 +58,7 @@ internal class InAppReports(
     private class Withdrawn : Exception()
 
     /** Whether consent allows [waiting] to be sent: given now, and not withdrawn since it was made. */
-    private fun maySend(waiting: Waiting): Boolean =
+    private fun maySend(waiting: WaitingReport): Boolean =
         !isTracking(waiting.report, waiting.own) || (trackingAllowed() && waiting.withdrawals == withdrawals.get())
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -80,7 +80,7 @@ internal class InAppReports(
         val made = withdrawals.get()
         if (isTracking(report, own) && !trackingAllowed()) return
         changes.launch {
-            change { it + Waiting(user.subject, report, own, made) }
+            change { it + WaitingReport(user.subject, report, own, made) }
             send()
         }
     }
@@ -175,12 +175,12 @@ internal class InAppReports(
         // Answered in this send: never sent twice, even if storage didn't drop them.
         val answered = HashSet<String>()
         // Halved until a report Kirora refuses stands alone, so the rest still go.
-        var most = BATCH
+        var batchLimit = BATCH
         while (true) {
             if (stopped || identity.user !== user) return
             val batch = read()
                 .filter { it.owner == user.subject && it.report.reportId !in answered && maySend(it) }
-                .take(most)
+                .take(batchLimit)
             if (batch.isEmpty()) {
                 backoff.succeeded()
                 waitUntil = 0L
@@ -242,12 +242,12 @@ internal class InAppReports(
                 }
                 is Outcome.Refused -> {
                     if (batch.size > 1) {
-                        most = batch.size / 2
+                        batchLimit = batch.size / 2
                         continue
                     }
                     KiroraLogger.e("Kirora refused an in-app report (HTTP ${outcome.status}); it is dropped")
                 }
-                is Outcome.Answered -> most = minOf(most * 2, BATCH)
+                is Outcome.Answered -> batchLimit = minOf(batchLimit * 2, BATCH)
             }
             // Recorded, malformed or refused: either way, never sent again.
             batch.forEach { it.report.reportId?.let(answered::add) }
@@ -262,34 +262,34 @@ internal class InAppReports(
         class Refused(val status: Int) : Outcome()
     }
 
-    private fun change(update: (List<Waiting>) -> List<Waiting>) {
+    private fun change(update: (List<WaitingReport>) -> List<WaitingReport>) {
         stored = limited(update(read()))
         // While the file can't be read, what's new waits in memory rather than replace it.
         if (fileRead) write()
     }
 
     /** [waiting] without the oldest beyond [MAX_WAITING]. What the customer entered always stays, until Kirora has it. */
-    private fun limited(waiting: List<Waiting>): List<Waiting> {
-        var over = waiting.size - MAX_WAITING
-        if (over <= 0) return waiting
-        return waiting.filterNot { isTracking(it.report, it.own) && over-- > 0 }
+    private fun limited(waiting: List<WaitingReport>): List<WaitingReport> {
+        var excess = waiting.size - MAX_WAITING
+        if (excess <= 0) return waiting
+        return waiting.filterNot { isTracking(it.report, it.own) && excess-- > 0 }
     }
 
     /** Forgets the reports [which] picks. When the file can't be read to pick them, it goes whole: it may hold them. */
-    private fun drop(which: (Waiting) -> Boolean) {
+    private fun drop(which: (WaitingReport) -> Boolean) {
         stored = read().filterNot(which)
         fileRead = true
         write()
     }
 
     /** The reports waiting: what the file holds, once it's read, as this class is its only writer. */
-    private var stored: List<Waiting> = emptyList()
+    private var stored: List<WaitingReport> = emptyList()
     private var fileRead = false
     /** Whose reports the file may hold, once someone signed in; null before. */
     private var onlyOwner: String? = null
 
     /** The reports waiting, with the file's before any added while it couldn't be read. */
-    private fun read(): List<Waiting> {
+    private fun read(): List<WaitingReport> {
         if (fileRead) return stored
         val saved = try {
             load()
@@ -315,18 +315,18 @@ internal class InAppReports(
     }
 
     /** The file's reports, skipping any unreadable one rather than losing them all. */
-    private fun load(): List<Waiting> {
+    private fun load(): List<WaitingReport> {
         val saved = file.load() as? JsonArray ?: return emptyList()
         return saved.mapNotNull { item ->
             val json = item as? JsonObject ?: return@mapNotNull null
             val owner = json.stringField("owner")
             val report = json.get("report") as? JsonObject
             if (owner == null || report?.reportId == null) null
-            else Waiting(owner, report, json.booleanField("own"))
+            else WaitingReport(owner, report, json.booleanField("own"))
         }
     }
 
-    private fun Waiting.toJson() = JsonObject().apply {
+    private fun WaitingReport.toJson() = JsonObject().apply {
         addProperty("owner", owner)
         add("report", report)
         if (own) addProperty("own", true)
@@ -341,15 +341,17 @@ internal class InAppReports(
 
         /**
          * Sent with or without tracking consent: what the customer entered, as a form submission
-         * would be, and a click that saves a choice. Nothing else, not even a dismissal: the device
-         * remembers a closed message itself (in-app-messaging.md, decision 8).
+         * would be, a click that saves a choice, and the close of a message its answers completed.
+         * Nothing else, no other dismissal either: the device remembers a closed message itself
+         * (in-app-messaging.md, decision 8).
          */
         private val ALWAYS = setOf("answered", "completed")
 
         /** A report of what the customer saw or did: kept and sent only with tracking consent. */
         fun isTracking(report: JsonObject, own: Boolean = false): Boolean {
             val type = (report.get("type") as? JsonPrimitive)?.asString
-            return type !in ALWAYS && !(type == "clicked" && own)
+            val completes = type == "dismissed" && report.stringField("reason") == "completed"
+            return type !in ALWAYS && !completes && !(type == "clicked" && own)
         }
 
         private val JsonObject.reportId: String?

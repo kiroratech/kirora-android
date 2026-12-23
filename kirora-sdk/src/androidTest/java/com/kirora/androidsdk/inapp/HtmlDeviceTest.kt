@@ -33,12 +33,15 @@ internal class HtmlDeviceTest {
     fun tearDown() = scope.cancel()
 
     private val opened = java.util.concurrent.CopyOnWriteArrayList<String>()
+    private val tracked = java.util.concurrent.CopyOnWriteArrayList<String>()
 
     private open inner class Hooks : DisplayHooks {
         override fun newReport(type: String) = JsonObject().apply { addProperty("type", type) }
         override fun report(report: JsonObject, own: Boolean) = Unit
         override fun openLink(url: String): Boolean = opened.add(url)
-        override fun track(name: String, properties: JsonObject?) = Unit
+        override fun track(name: String, properties: JsonObject?) {
+            tracked.add(name)
+        }
         override fun copyText(text: String) = Unit
         override fun requestReview() = Unit
         override suspend fun requestPush(marketingConsent: Boolean) = Unit
@@ -102,6 +105,27 @@ internal class HtmlDeviceTest {
     fun soIsOneWithoutADoctype() {
         val height = heightOf(box, 118..140)
         assertTrue("was $height", height in 118..140)
+    }
+
+    /** Sized by its own view, and a little more: it would grow for ever. */
+    @Test
+    fun aDocumentAsTallAsItsViewStopsGrowing() {
+        // No height ends the wait early, so this is where it settles.
+        val height = heightOf("<!doctype html><html><body style=\"min-height:100vh\">$box</body></html>", IntRange.EMPTY)
+        assertTrue("was $height", height in 118..250)
+    }
+
+    @Test
+    fun aClosedSectionTakesNoRoom() {
+        val section = """<div style="max-height:0;overflow:hidden"><p style="height:200px">Closed</p></div>"""
+        val height = heightOf("<!doctype html><html><body style=\"margin:0\">$box$section</body></html>", 118..122)
+        assertTrue("was $height", height in 118..122)
+    }
+
+    @Test
+    fun aDocumentWhosePageFillsItsViewIsAsTallAsItsContent() {
+        val height = heightOf("<!doctype html><html><head><style>html,body{height:100%;margin:0}</style></head><body>$box</body></html>", 118..122)
+        assertTrue("was $height", height in 118..122)
     }
 
     /** Its script runs, its bridge is there, and nothing but images and fonts loads. */
@@ -184,6 +208,28 @@ internal class HtmlDeviceTest {
     @Test
     fun aLinkNeverOpensFromTheScriptAlone() {
         assertEquals(emptyList<String>(), linksAfter(link + clicksItself) { true })
+    }
+
+    /**
+     * A document that asks for a link and an event without end, from itself and from a frame inside
+     * it, and tries to leave: nothing opens, few events are kept, and the app still answers. Its
+     * inline picture is drawn.
+     */
+    @Test
+    fun aHostileDocumentGetsNowhere() {
+        val pixel = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+        val flood = "setInterval(function(){for(var i=0;i<2000;i++){" +
+            "KiroraBridge.perform(JSON.stringify({type:'openUrl',url:'https://example.com/sale'}));" +
+            "KiroraBridge.perform(JSON.stringify({type:'track',name:'Flood'}));KiroraBridge.height(55)}},50);"
+        val frame = "<iframe srcdoc=\"<script>$flood try{top.location='https://example.com'}catch(e){}</script>\"></iframe>"
+        val html = "<!doctype html><html><body style='margin:0'><img src='$pixel' width='10' height='10'>$frame<script>$flood</script></body></html>"
+        val links = linksAfter(html) { view -> view.url.let { it == null || it.startsWith("about:") || it.startsWith("data:") } }
+        assertEquals(emptyList<String>(), links)
+        assertTrue("$tracked", tracked.size <= MessageDisplay.HTML_TRACKS)
+        // The main thread still runs what it's given.
+        val answered = java.util.concurrent.CountDownLatch(1)
+        android.os.Handler(android.os.Looper.getMainLooper()).post { answered.countDown() }
+        assertTrue(answered.await(5, java.util.concurrent.TimeUnit.SECONDS))
     }
 
     @Test

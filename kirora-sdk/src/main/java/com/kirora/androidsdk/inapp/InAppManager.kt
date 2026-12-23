@@ -48,6 +48,8 @@ internal class InAppManager(
     private val onAuthFailure: (AuthFailureReason, SignedInUser) -> Unit,
     private val processLifecycle: () -> Lifecycle,
     startPaused: Boolean = false,
+    /** The app's version, as push registration sends it; null when it has none. */
+    private val appVersion: () -> String? = { null },
     private val timing: InAppDependencies.Timing = InAppDependencies.Timing(),
     /** What the app lets a delivery use (format 9.7, 17.4). */
     private val allowed: () -> Allowed = { Allowed.NONE },
@@ -382,6 +384,13 @@ internal class InAppManager(
         addProperty("sdkVersion", SdkInfo.version.split('-', '+').first())
         addProperty("format", DeliveryCheck.FORMAT)
         add("placements", JsonArray().apply { synchronized(placements) { placements.forEach { add(it) } } })
+        appVersion()?.let { version ->
+            add("app", JsonObject().apply {
+                // What the app runs on, under a wrapper too: the platform above names the wrapper.
+                addProperty("platform", "android")
+                addProperty("version", version)
+            })
+        }
     }
 
     private fun newSession(user: SignedInUser): InAppSession = InAppSession(
@@ -446,13 +455,13 @@ internal class InAppManager(
         cleanup = files.launch {
             for (file in listOf(stateFile, closedFile)) {
                 synchronized(file) {
-                    val theirs = try {
+                    val isTheirs = try {
                         (file.load() as? JsonObject)?.stringField("subject") == subject
                     } catch (_: IOException) {
                         // It may be theirs, so it goes whole rather than stay on the device.
                         true
                     }
-                    if (theirs) file.write(null)
+                    if (isTheirs) file.write(null)
                 }
             }
         }

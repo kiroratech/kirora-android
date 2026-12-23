@@ -5,9 +5,6 @@ import android.icu.text.DateFormat
 import android.icu.text.DisplayContext
 import android.icu.text.RelativeDateTimeFormatter
 import android.icu.util.ULocale
-import androidx.activity.OnBackPressedCallback
-import androidx.activity.OnBackPressedDispatcherOwner
-import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -125,7 +122,7 @@ import com.kirora.androidsdk.inapp.Theme
 import com.kirora.androidsdk.model.KiroraInboxMessage
 import com.kirora.androidsdk.model.KiroraInboxTheme
 import com.kirora.androidsdk.ui.InAppInboxUi
-import com.kirora.androidsdk.ui.activity
+import com.kirora.androidsdk.ui.interceptBack
 import com.kirora.androidsdk.utils.stringField
 import java.util.Calendar
 import java.util.Date
@@ -336,12 +333,8 @@ private fun OnBack(back: () -> Unit) {
     val view = LocalView.current
     val latest by rememberUpdatedState(back)
     DisposableEffect(view) {
-        val owner = view.findViewTreeOnBackPressedDispatcherOwner() ?: view.context.activity() as? OnBackPressedDispatcherOwner
-        val callback = object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() = latest()
-        }
-        owner?.onBackPressedDispatcher?.addCallback(callback)
-        onDispose { callback.remove() }
+        val interceptor = interceptBack(view, enabled = true) { latest() }
+        onDispose { interceptor.remove() }
     }
 }
 

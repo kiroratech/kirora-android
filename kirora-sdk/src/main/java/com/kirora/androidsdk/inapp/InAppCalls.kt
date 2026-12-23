@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * What the public in-app and inbox methods do, for one client: its listeners, the inbox panel, and
@@ -45,27 +46,27 @@ internal class InAppCalls(
 
     private val screens: InAppScreens? get() = manager?.presenter as? InAppScreens
 
-    /** This client's opener, by which it knows whether Kirora's inbox parts are still its own. */
-    private val opener: () -> Unit = ::openInbox
+    /** This client's [openInbox], by which it knows whether Kirora's inbox parts are still its own. */
+    private val ownOpenInbox: () -> Unit = ::openInbox
 
     // ---- The client's life ---------------------------------------------------------------------
 
     /** In-app is on, with [theme] over the workspace's. [keepsUser]: the client it replaces hands over its user. */
     fun start(manager: InAppManager, theme: KiroraInboxTheme?, keepsUser: Boolean) {
         this.manager = manager
-        InAppInboxUi.open = opener
+        InAppInboxUi.open = ownOpenInbox
         InAppInboxUi.actions = { inboxActions }
         // Before anything draws, so the inbox never shows first without it.
         InAppInboxUi.theme.value = theme?.let(::checked)
         // The last client's user isn't this one's: their inbox leaves the screen now, not at the next sign-in.
-        if (!keepsUser) mainThread { if (InAppInboxUi.open === opener) InAppInboxUi.view.value = InboxView.EMPTY }
+        if (!keepsUser) mainThread { if (InAppInboxUi.open === ownOpenInbox) InAppInboxUi.view.value = InboxView.EMPTY }
     }
 
     /** The client is destroyed. */
     fun end() {
         ended = true
         manager?.destroy()
-        if (InAppInboxUi.open !== opener) return
+        if (InAppInboxUi.open !== ownOpenInbox) return
         InAppInboxUi.open = null
         InAppInboxUi.actions = null
         mainThread {
@@ -126,7 +127,8 @@ internal class InAppCalls(
         openingInbox?.cancel()
         // At once, unless a sign-in is under way: the inbox is then that user's.
         openingInbox = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (identity.isApplying) identity.applied()
+            // Not after a long wait, when the customer has moved on: 10 seconds, as on iOS.
+            if (identity.isApplying && withTimeoutOrNull(InAppManager.SHOW_WAIT_MS) { identity.applied() } == null) return@launch
             if (ended || identity.user == null || manager.disabled) return@launch
             screens?.openInbox(inboxActions)
         }
@@ -138,7 +140,7 @@ internal class InAppCalls(
     }
 
     fun setInboxTheme(theme: KiroraInboxTheme?) {
-        if (ended || InAppInboxUi.open !== opener) return
+        if (ended || InAppInboxUi.open !== ownOpenInbox) return
         InAppInboxUi.theme.value = theme?.let(::checked)
     }
 

@@ -17,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.setViewTreeLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.JsonObject
@@ -34,10 +35,15 @@ import com.kirora.androidsdk.ui.KiroraElements
 import com.kirora.androidsdk.ui.KiroraInboxButtonView
 import com.kirora.androidsdk.ui.KiroraInboxView
 import com.kirora.androidsdk.ui.KiroraPlacementView
+import com.kirora.androidsdk.ui.interceptBack
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
+import com.kirora.androidsdk.ui.kiroraElement
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -485,5 +491,104 @@ internal class IntegrationReviewTest {
         InAppPlacements.detached("home_top", recreating = true)
         ShadowLooper.idleMainLooper(InAppPlacements.RECREATED_MS + 100, TimeUnit.MILLISECONDS)
         assertNull("not for ever", InAppPlacements.shown["home_top"])
+    }
+
+    @Test
+    fun aMessageStaysInViewWhileOneOfTwoScreensStillShowsIt() {
+        val display = inline("shared")
+        val seen = ArrayList<Boolean>()
+        InAppPlacements.onInView = { _, inView -> seen.add(inView) }
+        val oldScreen = Any()
+        val newScreen = Any()
+        InAppPlacements.inView(display, oldScreen, true)
+        InAppPlacements.inView(display, newScreen, true)
+        InAppPlacements.inView(display, oldScreen, false)
+        assertEquals("the new screen still shows it", true, seen.last())
+        InAppPlacements.inView(display, newScreen, false)
+        assertEquals(false, seen.last())
+    }
+
+    /** A composable further down is scrolled to, as a view is. */
+    @Test
+    fun aComposableElementFurtherDownIsScrolledTo() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        val scroll = androidx.compose.foundation.ScrollState(0)
+        activity.setContentView(androidx.compose.ui.platform.ComposeView(activity).apply {
+            setContent {
+                androidx.compose.foundation.layout.Column(androidx.compose.ui.Modifier.verticalScroll(scroll)) {
+                    androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(5_000.dp))
+                    androidx.compose.foundation.layout.Spacer(androidx.compose.ui.Modifier.height(50.dp).fillMaxWidth().kiroraElement("composed_below"))
+                }
+            }
+        })
+        InAppElements.screen = WeakReference(activity.window.decorView)
+        rule.waitForIdle()
+        assertNull(InAppElements.bounds("composed_below"))
+        assertTrue(InAppElements.isMarked("composed_below"))
+        InAppElements.scrollTo("composed_below")
+        rule.waitForIdle()
+        assertTrue("scrolled ${scroll.value}", scroll.value > 0)
+        assertNotNull(InAppElements.bounds("composed_below"))
+    }
+
+    /** As a fragment's view, which goes on screen before its lifecycle starts. */
+    private class Screen(activity: Activity) : FrameLayout(activity), LifecycleOwner {
+        val registry = LifecycleRegistry(this)
+        override val lifecycle: Lifecycle get() = registry
+        init { setViewTreeLifecycleOwner(this) }
+    }
+
+    @Test
+    fun theSdksViewsDrawAgainWhenReusedOnAnotherScreen() {
+        val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        InAppPlacements.shown["home_top"] = inline()
+        InAppInboxUi.view.value = InboxView(InboxView.EMPTY.state, null)
+        val views = listOf(KiroraPlacementView(activity).apply { placementId = "home_top" }, KiroraInboxButtonView(activity), KiroraInboxView(activity))
+        try {
+            for (view in views) for (visit in 1..3) {
+                val screen = Screen(activity)
+                screen.addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                activity.setContentView(screen)
+                screen.registry.currentState = Lifecycle.State.RESUMED
+                settle()
+                assertTrue("${view.javaClass.simpleName}, visit $visit", ((view.getChildAt(0) as ViewGroup).getChildAt(0)?.height ?: 0) > 0)
+                activity.setContentView(View(activity))
+                screen.registry.currentState = Lifecycle.State.DESTROYED
+                screen.removeView(view)
+                settle()
+            }
+        } finally {
+            InAppInboxUi.view.value = InboxView.EMPTY
+        }
+    }
+
+    /** With no AndroidX dispatcher, as FlutterActivity. */
+    class PlainActivity : Activity() {
+        var backs = 0
+        @Deprecated("The system's")
+        override fun onBackPressed() { backs++ }
+    }
+
+    @Test
+    fun backIsTakenOnAPlainActivityOnlyWhileItsWanted() {
+        val activity = Robolectric.buildActivity(PlainActivity::class.java).setup().get()
+        val view = View(activity)
+        activity.setContentView(view)
+        val own = activity.window.callback
+        fun back() = listOf(android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.ACTION_UP).forEach { action ->
+            activity.window.decorView.dispatchKeyEvent(android.view.KeyEvent(action, android.view.KeyEvent.KEYCODE_BACK))
+        }
+        var taken = 0
+        // As a tooltip hidden with its element.
+        val interceptor = interceptBack(view, enabled = false) { taken++ }
+        back()
+        assertEquals("the app's", listOf(0, 1), listOf(taken, activity.backs))
+        interceptor.enabled = true
+        back()
+        assertEquals("the message's", listOf(1, 1), listOf(taken, activity.backs))
+        interceptor.remove()
+        assertSame(own, activity.window.callback)
+        back()
+        assertEquals("the app's again", listOf(1, 2), listOf(taken, activity.backs))
     }
 }

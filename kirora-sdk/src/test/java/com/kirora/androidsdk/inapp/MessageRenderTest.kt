@@ -1,6 +1,7 @@
 package com.kirora.androidsdk.inapp
 
-import androidx.compose.ui.unit.DpRect
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.Box
 import org.robolectric.annotation.GraphicsMode
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasSetTextAction
@@ -24,6 +25,7 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.JsonObject
@@ -55,7 +57,12 @@ internal class MessageRenderTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     @After
-    fun tearDown() = scope.cancel()
+    fun tearDown() {
+        scope.cancel()
+        shownOn?.setContentView(android.view.View(shownOn))
+        // A placement that left is kept a moment, in case it comes back: over before the next test.
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(com.kirora.androidsdk.ui.InAppPlacements.RETURN_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
 
     private class Hooks : DisplayHooks {
         val types = ArrayList<String>()
@@ -83,6 +90,8 @@ internal class MessageRenderTest {
 
     private val hooks = Hooks()
 
+    private var shownOn: ComponentActivity? = null
+
     private fun show(
         steps: String,
         display: String = """{ "mode": "modal" }""",
@@ -98,37 +107,97 @@ internal class MessageRenderTest {
         val message = MessageDisplay(delivery, hooks, scope) { android.os.SystemClock.elapsedRealtime() }
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContentView(ComposeView(activity).apply { setContent { content(message) } })
+        shownOn = activity
         return message
     }
 
-    /** First in the message, a question's label makes room for the close button; its scale doesn't. */
+    /**
+     * First in a modal on a 360-wide phone, a 0 to 10 scale stays on one row, below the close button,
+     * whether its label shows and makes room or not (the default).
+     */
     @Test
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun aScaleBesideTheCloseButtonStaysOnOneRow() {
-        val (scale, close) = scaleFirst(showLabel = true)
-        val label = rule.onNodeWithContentDescription("How likely are you to recommend us to a friend?").getUnclippedBoundsInRoot()
-        assertTrue("$label $close", label.right <= close.left && label.bottom <= scale.top)
-    }
-
-    /** Without a label, which is the default, it starts below the button. */
-    @Test
-    @GraphicsMode(GraphicsMode.Mode.NATIVE)
-    fun aScaleWithoutALabelStartsBelowTheCloseButton() {
-        val (scale, close) = scaleFirst(showLabel = false)
-        assertTrue("$scale $close", close.bottom <= scale.top)
-    }
-
-    /** A 0 to 10 scale first in a message: where it's drawn, on one row, and where the close button is. */
-    private fun scaleFirst(showLabel: Boolean): Pair<DpRect, DpRect> {
+    fun aScaleFirstInAMessageStaysOnOneRowClearOfTheCloseButton() {
         val options = (0..10).joinToString { """{ "value": $it, "label": "$it" }""" }
+        for (padding in listOf(16, 20, 24)) for (showLabel in listOf(true, false)) {
+            show(
+                """[ { "id": "main", "root": { "type": "column", "padding": $padding, "children": [
+                     { "type": "choicePicker", "questionId": "nps", "label": "How likely?", "showLabel": $showLabel,
+                       "displayStyle": "scale", "options": [ $options ] } ] } } ]""",
+                // The phone's width less the modal's 24 at each side.
+                content = { Box(Modifier.width(312.dp)) { MessageFrame(it) } }
+            )
+            val close = rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+            // A cell, not only its number.
+            val first = rule.onNodeWithText("0").getUnclippedBoundsInRoot()
+            val last = rule.onNodeWithText("10").getUnclippedBoundsInRoot()
+            assertEquals("padding $padding, label $showLabel", first.top.value, last.top.value, 1f)
+            assertTrue("padding $padding, label $showLabel: $last $close", last.top >= close.bottom)
+            // Only one at a time.
+            shownOn!!.setContentView(android.view.View(shownOn))
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun wordsInAStackKeepClearOfTheCloseButton() {
         show(
-            """[ { "id": "main", "root": { "type": "column", "padding": 24, "children": [
-                 { "type": "choicePicker", "questionId": "nps", "label": "How likely are you to recommend us to a friend?",
-                   "showLabel": $showLabel, "displayStyle": "scale", "options": [ $options ] } ] } } ]"""
+            """[ { "id": "main", "root": { "type": "column", "padding": 16, "children": [
+                 { "type": "stack", "align": "topStart", "children": [
+                   { "type": "column", "height": 120, "children": [] },
+                   { "type": "text", "text": "Everything that is new in your account this week and next" } ] } ] } } ]"""
         )
-        fun words(text: String) = rule.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot()
-        assertEquals(words("0").top.value, words("10").top.value, 1f)
-        return words("0") to rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+        val words = rule.onNodeWithText("Everything that is new in your account this week and next").getUnclippedBoundsInRoot()
+        assertTrue("$words", words.right <= rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot().left)
+    }
+
+    /** It fills the stack from its top; what's over it is by the button only in a top-aligned one. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aStacksFirstChildKeepsClearOfTheCloseButtonWhateverItsAlign() {
+        for (align in listOf("center", "bottomStart", "top")) {
+            show(
+                """[ { "id": "main", "root": { "type": "stack", "align": "$align", "children": [
+                     { "type": "column", "height": 160, "children": [ { "type": "text", "text": "Everything that is new in your account this week and next" } ] },
+                     { "type": "text", "text": "Over" } ] } } ]"""
+            )
+            val words = rule.onNodeWithText("Everything that is new in your account this week and next").getUnclippedBoundsInRoot()
+            val close = rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+            assertTrue("$align: $words $close", words.right <= close.left)
+            assertEquals("$align: at the start", 0f, words.left.value, 1f)
+            shownOn!!.setContentView(android.view.View(shownOn))
+        }
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aStacksFirstRowKeepsItsBackgroundsWidthAndWordsOverItsTopStayInTheMiddle() {
+        show(
+            """[ { "id": "main", "root": { "type": "stack", "align": "top", "children": [
+                 { "type": "row", "id": "band", "label": "Band", "height": 160, "backgroundColor": "accent", "actions": [ { "type": "dismiss" } ],
+                   "children": [ { "type": "text", "text": "Everything that is new in your account this week and next" } ] },
+                 { "type": "column", "children": [ { "type": "text", "text": "Over" } ] } ] } } ]"""
+        )
+        val band = rule.onNodeWithContentDescription("Band").getUnclippedBoundsInRoot()
+        val words = rule.onNodeWithText("Everything that is new in your account this week and next", useUnmergedTree = true).getUnclippedBoundsInRoot()
+        val over = rule.onNodeWithText("Over").getUnclippedBoundsInRoot()
+        val close = rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+        assertTrue("$band $close", band.right >= close.right)
+        assertTrue("$words $close", words.right <= close.left)
+        assertEquals((band.left + band.right).value / 2, (over.left + over.right).value / 2, 1f)
+    }
+
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun whatFollowsAStackOfShortWordsStartsBelowTheCloseButton() {
+        show(
+            """[ { "id": "main", "root": { "type": "column", "children": [
+                 { "type": "stack", "align": "center", "children": [ { "type": "text", "text": "Hi" } ] },
+                 { "type": "text", "text": "Below" } ] } } ]"""
+        )
+        val below = rule.onNodeWithText("Below").getUnclippedBoundsInRoot()
+        val close = rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+        assertTrue("$below $close", below.top >= close.bottom)
     }
 
     /** The layouts every SDK draws alike (correction 24). */
@@ -425,6 +494,33 @@ internal class MessageRenderTest {
         rule.onNodeWithText("Second step").assert(focused)
     }
 
+    /** The field it was sent from had the focus, which must not hold the next step open. */
+    @Test
+    fun aThankYouAfterATypedAnswerStillClosesByItself() {
+        for (thanks in listOf(""""variant": "title", "text": "Thank you"""", """"text": "Thank you"""")) {
+            hooks.outcome = null
+            val display = show(
+                """[ { "id": "ask", "root": { "type": "column", "children": [
+                       { "type": "choicePicker", "questionId": "why", "label": "Why?", "submitOnChoose": true, "options": [
+                         { "value": "price", "label": "Price" },
+                         { "value": "other", "label": "Other", "text": { "questionId": "words", "placeholder": "Tell us" } } ] } ] } },
+                     { "id": "thanks", "autoDismiss": { "value": 4, "unit": "seconds" },
+                       "root": { "type": "column", "children": [ { "type": "text", $thanks } ] } } ]"""
+            )
+            display.inView(true)
+            rule.onNodeWithText("Other").performClick()
+            rule.onNode(hasSetTextAction()).performClick()
+            rule.onNode(hasSetTextAction()).performTextInput("Too slow")
+            rule.onNode(hasSetTextAction()).assert(focused)
+            rule.onNode(hasSetTextAction()).performImeAction()
+            rule.waitForIdle()
+            assertEquals("thanks", display.stepId)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(5, java.util.concurrent.TimeUnit.SECONDS)
+            assertTrue(thanks, hooks.outcome?.closed == true)
+            shownOn!!.setContentView(android.view.View(shownOn))
+        }
+    }
+
     @Test
     fun aProblemOutOfSightIsScrolledTo() {
         val filler = (1..8).joinToString(",") { """{ "type": "spacer", "height": 100 }""" }
@@ -490,5 +586,64 @@ internal class MessageRenderTest {
         rule.onNodeWithText("Sale").assertDoesNotExist()
         rule.runOnIdle { message.htmlLoaded("promo") }
         rule.onNodeWithText("Sale").assertExists()
+    }
+
+    /**
+     * Over a picture, a box with a look of its own keeps its size and moves aside whole; one that
+     * asks to fill keeps the picture's width, and only its words move (correction 24).
+     */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aBadgeOverAPictureKeepsItsSizeAndAnOverlayItsWidth() {
+        for (type in listOf("column", "row")) for (inner in listOf("center", "stretch")) for (look in listOf("\"backgroundColor\": \"accent\"", "\"borderColor\": \"accent\"")) {
+            fun bounds(align: String, width: String = ""): Triple<DpRect, DpRect, DpRect> {
+                show(
+                    """[ { "id": "main", "root": { "type": "stack", "align": "$align", "children": [
+                         { "type": "column", "height": 160, "children": [] },
+                         { "type": "$type", "id": "badge", "label": "Badge", "align": "$inner", "padding": 8, $look, $width
+                           "actions": [ { "type": "dismiss" } ], "children": [ { "type": "text", "text": "New" } ] } ] } } ]"""
+                )
+                val badge = rule.onNodeWithContentDescription("Badge").getUnclippedBoundsInRoot()
+                val words = rule.onNodeWithText("New", useUnmergedTree = true).getUnclippedBoundsInRoot()
+                val close = rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+                shownOn!!.setContentView(android.view.View(shownOn))
+                return Triple(badge, words, close)
+            }
+            val name = "$type $inner $look"
+            val (away) = bounds("bottomStart")
+            val (badge, _, close) = bounds("topEnd")
+            assertEquals(name, (away.bottom - away.top).value, (badge.bottom - badge.top).value, 1f)
+            assertEquals(name, (away.right - away.left).value, (badge.right - badge.left).value, 1f)
+            assertTrue("$name: $badge $close", badge.right <= close.left)
+            val (wide, _, button) = bounds("topEnd", """"width": 120,""")
+            assertEquals(name, 120f, (wide.right - wide.left).value, 1f)
+            assertTrue("$name: $wide $button", wide.right <= button.left)
+            val (overlay, words) = bounds("topEnd", """"width": "fill",""")
+            assertTrue("$name: $words $close", words.right <= close.left)
+            assertTrue("$name: $overlay $close", overlay.right >= close.right)
+        }
+    }
+
+    /** Buttons stay where they are while one says "Copied", side by side or stacked, in a fit column too. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun buttonsStayInPlaceWhileOneSaysCopied() {
+        for ((label, width) in listOf("Copy" to 190, "Copy this long discount code" to 260)) {
+            val row = """{ "type": "row", "gap": 8, "children": [
+                { "type": "button", "id": "copy", "text": "$label", "variant": "secondary", "actions": [ { "type": "copyText", "text": "SAVE" } ] },
+                { "type": "button", "id": "shop", "text": "Shop now", "variant": "primary", "actions": [ { "type": "dismiss" } ] } ] }"""
+            show(
+                """[ { "id": "main", "root": { "type": "row", "children": [ { "type": "column", "width": "fit", "children": [ $row ] } ] } } ]""",
+                content = { Box(Modifier.width(width.dp)) { MessageFrame(it, closable = false) } }
+            )
+            val before = rule.onNodeWithText("Shop now").getUnclippedBoundsInRoot()
+            rule.mainClock.autoAdvance = false
+            rule.onNodeWithText(label).performClick()
+            rule.mainClock.advanceTimeBy(100)
+            rule.onNodeWithText("Copied").assertExists()
+            assertEquals(label, before, rule.onNodeWithText("Shop now").getUnclippedBoundsInRoot())
+            rule.mainClock.autoAdvance = true
+            shownOn!!.setContentView(android.view.View(shownOn))
+        }
     }
 }

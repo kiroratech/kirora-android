@@ -19,6 +19,11 @@ internal class TooltipSideTest {
     }
 
     @Test
+    fun aSideIsAlwaysGivenEvenWithNoRoomKnown() {
+        assertEquals("bottom", tooltipSide("auto", emptyMap(), 200, 120, 26))
+    }
+
+    @Test
     fun autoTakesTheSideWithMostRoomAndTiesGoTopBottomStartEnd() {
         assertEquals("start", tooltipSide("auto", room(10, 20, 300, 40), 200, 120, 26))
         assertEquals("top", tooltipSide("auto", room(200, 200, 200, 200), 200, 120, 26))

@@ -49,6 +49,8 @@ internal interface DisplayHooks {
 
     /** Whether the element step [stepId] points at is on screen (a tour's, correction 17). */
     fun elementPresent(stepId: String): Boolean
+    /** Scrolls to a tour step's element and waits for it, a few seconds at most: whether it came. */
+    suspend fun awaitElement(stepId: String): Boolean = elementPresent(stepId)
 
     /** Already reported displayed this visit: a banner or inline message (format 15.2). */
     val displayedBefore: Boolean
@@ -137,7 +139,8 @@ internal class MessageDisplay(
 
             /** What was entered, as [enter] had it: a tick, typed text or the values chosen. */
             private fun entryOf(saved: JsonElement): Any? = when {
-                saved is JsonArray -> saved.mapNotNull { (it as? JsonPrimitive)?.asString }
+                // An option's value is text or a whole number, and is matched by its type.
+                saved is JsonArray -> saved.mapNotNull { (it as? JsonPrimitive)?.run { if (isNumber) asLong else asString } }
                 saved is JsonPrimitive && saved.isBoolean -> saved.asBoolean
                 saved is JsonPrimitive -> saved.asString
                 else -> null
@@ -145,7 +148,8 @@ internal class MessageDisplay(
         }
     }
 
-    fun resume(): Resume = Resume(displayId, path.toList(), entries.toMap(), tabShown.mapKeys { allTabs.indexOf(it.key) }, locked, completed, displayed)
+    /** Where it is, or for a tour on its way to a step, that step: its answers were sent as it left the one before. */
+    fun resume(): Resume = Resume(displayId, latestPath, entries.toMap(), tabShown.mapKeys { allTabs.indexOf(it.key) }, locked, completed, displayed)
 
     val message: Message get() = delivery.message
     val words: InAppWords = InAppWords.of(delivery.message.language)
@@ -166,11 +170,11 @@ internal class MessageDisplay(
     var stepChanges by mutableIntStateOf(0)
         private set
 
-    /** What the customer entered, by question: kept to draw a control again (format 10.1). */
+    /** What the customer entered, by question's [Component.Question.key]: kept to draw a control again (format 10.1). */
     val entries = mutableStateMapOf<String, Any>().apply { resume?.let { putAll(it.entries) } }
-    /** Messages shown under controls that block the step (format 10.2). */
+    /** Messages shown under controls that block the step, by the question's key (format 10.2). */
     val problems = mutableStateMapOf<String, String>()
-    /** The question of the first of [problems], in the order asked. */
+    /** The key of the first of [problems], in the order asked. */
     var firstProblem: String? = null
         private set
     /** Counts each time problems are shown, so the drawing moves focus to the first. */
@@ -196,9 +200,10 @@ internal class MessageDisplay(
     }
 
     fun showTab(tabs: Component.Tabs, index: Int) {
+        if (movingTo != null) return
         tabShown[tabs] = index
         // A problem on a panel no longer showing is no longer in the way.
-        problems.keys.retainAll(questions(stepId).map { it.questionId }.toSet())
+        problems.keys.retainAll(questions(stepId).map { it.key }.toSet())
     }
 
     /** The questions step [id] asks: on each tabs component, only those on the panel showing. */
@@ -211,6 +216,8 @@ internal class MessageDisplay(
     private var completed = resume?.completed ?: false
     /** Reported displayed, or counted as reported (format 15.2). */
     private var displayed = resume?.displayed ?: hooks.displayedBefore
+    /** The same display goes on, after waiting for its step's screen. */
+    private val resumed = resume != null
     /** At least half of it is in view, with the app in the foreground (format 15.2). */
     private var inView = false
     /** As the host last said, whether or not it had loaded. */
@@ -220,9 +227,19 @@ internal class MessageDisplay(
     private var displayedJob: Job? = null
     /** Activations before this are ignored (format 14.8). */
     private var settledAt = 0L
+    /** The path to a tour's next step, while its element is awaited: the step before stays up, its taps ignored (correction 17). */
+    private var movingTo: List<String>? = null
+    private var movingJob: Job? = null
+    /** The path that counts: once on the way to another step, the one to it. */
+    private val latestPath: List<String> get() = movingTo ?: path.toList()
+    /** Taps do nothing: it's gone, its step has only just come, or the next one is on its way. */
+    private val settling: Boolean get() = isGone || movingTo != null || now() < settledAt
     private var expiryJob: Job? = null
 
-    private var autoLeft: Long? = message.display.autoDismissMs
+    /** What's left of the display's autoDismiss, and of the current step's own, which replaces it there (correction 25). */
+    private var displayLeft: Long? = message.display.autoDismissMs
+    private var stepLeft: Long? = step.autoDismissMs
+    /** Since when the time has been counting down. */
     private var autoSince: Long? = null
     private var autoJob: Job? = null
     /** The customer is touching it, or focus is inside: autoDismiss waits (format 5.2). */
@@ -235,7 +252,7 @@ internal class MessageDisplay(
 
     /** The customer activated [componentId], whose actions are [actions]. */
     fun activate(componentId: String, actions: List<Action>, byCustomer: Boolean = true) {
-        if (isGone || now() < settledAt) return
+        if (settling) return
         val onlyDismiss = actions.size == 1 && actions[0] is Action.Dismiss
         if (onlyDismiss || byCustomer) {
             sendDisplayed()
@@ -248,7 +265,7 @@ internal class MessageDisplay(
                 }
             }
         }
-        run(actions, After(componentId = componentId))
+        start(actions, After(componentId = componentId))
     }
 
     /** The close control, the back control on the first step, or a tap outside a modal. */
@@ -262,8 +279,9 @@ internal class MessageDisplay(
     /** The back control (format 14.6): back a step where it can, otherwise it closes. */
     fun back() {
         if (isGone) return
-        if (canGoBack) {
-            run(listOf(Action.Back), After())
+        // Waiting for a tour's next element, it closes: this step's answers were already sent.
+        if (canGoBack && movingTo == null) {
+            start(listOf(Action.Back), After())
         } else {
             close()
         }
@@ -271,27 +289,29 @@ internal class MessageDisplay(
 
     val canGoBack: Boolean get() = path.size - 2 >= locked
 
-    fun entry(questionId: String): Any? = entries[questionId]
+    fun entry(key: String): Any? = entries[key]
 
     private val shuffled = HashMap<String, List<Option>>()
 
     /** [picker]'s options in the order drawn: shuffled anew for each display, then kept, a rotation included (format 6.8). */
     fun optionsOf(picker: Component.ChoicePicker): List<Option> =
-        if (picker.shuffle) shuffled.getOrPut(picker.questionId) { picker.options.shuffled() } else picker.options
+        if (picker.shuffle) shuffled.getOrPut(picker.key) { picker.options.shuffled() } else picker.options
 
     /** Epoch ms by Kirora's clock. */
     fun kiroraNow(): Long = hooks.kiroraNow()
 
     /** The customer chose [entry], which answers the step at once when [submit]. */
-    fun choose(questionId: String, entry: Any, submit: Boolean) {
-        if (isGone || now() < settledAt) return
-        enter(questionId, entry)
+    fun choose(key: String, entry: Any, submit: Boolean) {
+        if (settling) return
+        enter(key, entry)
         if (submit) submitNow()
     }
 
-    fun enter(questionId: String, entry: Any) {
-        entries[questionId] = entry
-        problems.remove(questionId)
+    fun enter(key: String, entry: Any) {
+        // The step's answers went as the customer left it for one still on its way.
+        if (movingTo != null) return
+        entries[key] = entry
+        problems.remove(key)
         entered = true
         countDown()
     }
@@ -299,10 +319,10 @@ internal class MessageDisplay(
     /** A choice that answers the step at once, as its submit would (correction 16). */
     fun submitNow() {
         // As any activation: a double tap mustn't also answer the step after (format 14.8).
-        if (isGone || now() < settledAt) return
+        if (settling) return
         // Choosing is using the message, however soon: it was displayed before it's answered.
         sendDisplayed()
-        run(listOf(Action.Submit), After())
+        start(listOf(Action.Submit), After())
     }
 
     fun imageFailed() = report("failed") { addProperty("reason", "imageFailed") }
@@ -351,7 +371,7 @@ internal class MessageDisplay(
     private fun closeIfCountdownEnded() {
         if (!countdownOver || !inView || isGone) return
         countdownOver = false
-        dismiss(reason = "autoDismiss")
+        closeByItself()
     }
 
     /** Custom HTML that didn't load: never shown, so not counted, and never tried again (format 17.4). */
@@ -414,11 +434,17 @@ internal class MessageDisplay(
 
     /** The screen changed: a message whose rules no longer match goes back to waiting (format 14.6). */
     fun screenChanged() {
-        if (isGone || hooks.fits(stepId)) return
+        if (isGone || hooks.fits(latestPath.last())) return
+        movingTo?.let {
+            // The step on its way waits for its screen in its turn, once any actions have run.
+            movingJob?.cancel()
+            if (running == 0) arrive(it)
+            return
+        }
         // A modal or fullscreen message with an answer stays in view.
         val interrupting = delivery.mode == "modal" || delivery.mode == "fullscreen"
         if (interrupting && entered) return
-        remove(InAppPresenter.Shown(closed = false, keep = step.screens != null))
+        remove(InAppPresenter.Shown(closed = false, keepForVisit = step.screens != null))
     }
 
     /** Recalled, signed out or expired: it goes without a report (format 14.5, 14.6). */
@@ -443,8 +469,14 @@ internal class MessageDisplay(
         if (displayed) return
         displayed = true
         report("displayed")
+        stepViewed()
         hooks.noteDisplayed()
         if (path.size > 1) hooks.stepReached()
+    }
+
+    /** The current step shows. Before the message counts as displayed, this waits and goes right after that. */
+    private fun stepViewed() {
+        if (displayed) report("stepViewed") { addProperty("stepId", stepId) }
     }
 
     private fun dismiss(reason: String? = null) {
@@ -453,20 +485,27 @@ internal class MessageDisplay(
         remove(InAppPresenter.Shown(closed = true))
     }
 
+    /** With no action of the customer's: once the response completed, that's why (correction 25). */
+    private fun closeByItself() = dismiss(reason = if (completed) "completed" else "autoDismiss")
+
     /** Runs autoDismiss's countdown while it's on screen, in view, and nothing holds it. */
     private fun countDown() {
-        autoJob?.cancel()
-        val left = autoLeft ?: return
-        if (isGone || entered || !revealed) return
-        val at = now()
-        autoSince?.let { autoLeft = left - (at - it) }
-        autoSince = null
-        if (!inView || touched || focused || covers > 0) return
-        autoSince = at
+        pauseCountdown()
+        // An entry ends the display's time; a step with its own asks nothing.
+        val left = stepLeft ?: displayLeft.takeUnless { entered } ?: return
+        if (isGone || movingTo != null || !revealed || !inView || touched || focused || covers > 0) return
+        autoSince = now()
         autoJob = scope.launch {
-            delay(maxOf(autoLeft ?: 0L, 0L))
-            dismiss(reason = "autoDismiss")
+            delay(maxOf(left, 0L))
+            closeByItself()
         }
+    }
+
+    private fun pauseCountdown() {
+        autoJob?.cancel()
+        val spent = now() - (autoSince ?: return)
+        autoSince = null
+        if (stepLeft != null) stepLeft = stepLeft?.minus(spent) else displayLeft = displayLeft?.minus(spent)
     }
 
     /** It closes at its expiry, unless the customer has entered something (format 14.6). */
@@ -483,11 +522,13 @@ internal class MessageDisplay(
 
     private fun remove(outcome: InAppPresenter.Shown) {
         if (isGone) return
-        if (outcome.closed || outcome.snoozedForMs != null) sendAnswered()
+        // On the way to a tour's next step, this one's answers went as it was left.
+        if (movingTo == null && (outcome.closed || outcome.snoozedForMs != null)) sendAnswered()
         isGone = true
         displayedJob?.cancel()
         autoJob?.cancel()
         expiryJob?.cancel()
+        movingJob?.cancel()
         hooks.gone(outcome)
     }
 
@@ -503,22 +544,41 @@ internal class MessageDisplay(
         var snoozeMs: Long? = null
     )
 
+    /** Lists of actions still running: one waits while a push prompt is open. */
+    private var running = 0
+
+    private fun start(actions: List<Action>, after: After) {
+        running++
+        run(actions, after)
+    }
+
     /**
-     * Runs [actions] in turn, stopping at one that fails or is blocked (format 9.1). A push prompt
-     * holds the rest until it closes (format 9.7); they then run if the message is still open.
+     * Runs [actions] in turn, stopping at one that fails or is blocked (format 9.1), unless a submit
+     * went through before it: the answers are given, so the message still ends or goes on (correction
+     * 23). A push prompt holds the rest until it closes (format 9.7); they then run if the message is
+     * still open.
      */
     private fun run(actions: List<Action>, after: After) {
         for ((index, action) in actions.withIndex()) {
             when (action) {
                 is Action.RequestPushPermission -> {
+                    val rest = actions.drop(index + 1)
+                    // The message ends after the prompt, which the app may not outlive: the answers go first.
+                    if (after.submitted && endsMessage(after, rest)) complete(null)
                     scope.launch {
-                        hooks.requestPush(action.marketingConsent)
-                        if (!isGone) run(actions.drop(index + 1), after)
+                        // Android's prompt is over it: it doesn't close by itself meanwhile.
+                        covered(true)
+                        try {
+                            hooks.requestPush(action.marketingConsent)
+                        } finally {
+                            covered(false)
+                        }
+                        if (!isGone) run(rest, after)
                     }
                     return
                 }
                 // Only https and the app's schemes (format 17.3); one that can't open stops the rest.
-                is Action.OpenUrl -> if (!hooks.openLink(action.url)) return finish(after)
+                is Action.OpenUrl -> if (!open(action) && !after.submitted) return finish(after)
                 is Action.Track -> hooks.track(action.name, action.properties)
                 is Action.CopyText -> {
                     hooks.copyText(action.text)
@@ -530,10 +590,7 @@ internal class MessageDisplay(
                         }
                     }
                 }
-                is Action.PerformAction -> {
-                    val handed = hooks.runAction(KiroraInAppAction(action.action, action.value, delivery.messageId, delivery.dispatchId))
-                    if (!handed) return finish(after)
-                }
+                is Action.PerformAction -> if (!perform(action) && !after.submitted) return finish(after)
                 is Action.GoToStep -> {
                     if (!stepAnswered()) return finish(after)
                     val to = target(action)
@@ -543,10 +600,10 @@ internal class MessageDisplay(
                 is Action.Submit -> {
                     if (!stepAnswered()) return finish(after)
                     after.submitted = true
-                    // A later step change or dismiss in the same list says where it goes; without one,
+                    // A later step change, dismiss or message in the same list says where it goes; without one,
                     // the step's `next` or the following one; after the last, the end.
                     val later = actions.drop(index + 1)
-                    if (later.none { it is Action.GoToStep || it is Action.Dismiss }) {
+                    if (later.none { it is Action.GoToStep || it is Action.Dismiss || it is Action.ShowMessage }) {
                         val at = message.steps.indexOfFirst { it.id == stepId }
                         val to = message.steps[at].next ?: message.steps.getOrNull(at + 1)?.id
                         if (to == null) {
@@ -557,58 +614,50 @@ internal class MessageDisplay(
                         }
                     }
                 }
-                is Action.Back -> if (canGoBack) {
-                    sendAnswered()
-                    path.removeAt(path.lastIndex)
-                    stepChanged(back = true)
-                }
+                is Action.Back -> if (canGoBack) moveTo(path.dropLast(1))
                 is Action.Dismiss -> after.dismiss = true
-                is Action.Snooze -> after.snoozeMs = action.ms
+                is Action.Snooze -> after.snoozeMs = action.durationMs
                 is Action.ShowMessage -> after.followOn = true
                 is Action.Complete -> complete(null, now = true)
                 is Action.RequestReview -> hooks.requestReview()
                 // Kirora saves it when the click is reported (format 9.9).
                 is Action.SetAttribute -> Unit
             }
-            if (isGone) {
-                // Waiting for the step's screen, which one of these may open.
-                if (waiting) runBehind(actions.drop(index + 1))
-                return
-            }
+            if (isGone) return
         }
         finish(after)
     }
 
-    /** The rest of a list whose step went back to waiting: what doesn't need the message on screen. */
-    private fun runBehind(actions: List<Action>) {
-        for (action in actions) {
-            when (action) {
-                is Action.OpenUrl -> if (!hooks.openLink(action.url)) return
-                is Action.PerformAction -> if (!hooks.runAction(KiroraInAppAction(action.action, action.value, delivery.messageId, delivery.dispatchId))) return
-                is Action.Track -> hooks.track(action.name, action.properties)
-                is Action.CopyText -> hooks.copyText(action.text)
-                else -> Unit
-            }
-        }
-    }
+    /** Whether a list ends the message once [rest] of it has run. A snooze only puts it off. */
+    private fun endsMessage(after: After, rest: List<Action>): Boolean =
+        after.snoozeMs == null && rest.none { it is Action.Snooze } &&
+            (after.dismiss || after.followOn || rest.any { it is Action.Dismiss || it is Action.ShowMessage })
 
-    /** Off the screen until its new step's screen or element is there (correction 17). */
-    private var waiting = false
+    private fun open(action: Action.OpenUrl): Boolean =
+        hooks.openLink(Questions.link(action.url, action.answers.mapNotNull { (name, questionId) -> choice(questionId)?.let { name to it } }))
 
-    private fun waitForStep(keep: Boolean) {
-        waiting = true
-        remove(InAppPresenter.Shown(closed = false, keep = keep))
+    private fun perform(action: Action.PerformAction): Boolean = hooks.runAction(
+        KiroraInAppAction(action.action, action.valueQuestionId?.let(::choice) ?: action.value, delivery.messageId, delivery.dispatchId)
+    )
+
+    /** The one option chosen for [questionId], as text; never what was typed, even for custom HTML that asks (correction 25). */
+    private fun choice(questionId: String): String? {
+        val picker = latestPath.flatMap(::questions).firstOrNull { it.questionId == questionId } as? Component.ChoicePicker
+        return picker?.takeUnless { it.multiple }?.let { (outcome(it) as? Outcome.Answered)?.value?.toString() }
     }
 
     private fun finish(after: After) {
         if (isGone) return
+        running--
         val snooze = after.snoozeMs
         when {
             snooze != null -> {
                 // Its click tells Kirora; this counts it apart from a close.
                 report("dismissed") { addProperty("reason", "snoozed") }
-                // One snoozed on a step with screens of its own comes back on that step (correction 17).
-                remove(InAppPresenter.Shown(closed = false, snoozedForMs = snooze, keep = step.screens != null))
+                // One snoozed on a step with screens of its own comes back on that step (correction 17),
+                // or on the one it was going to.
+                val back = message.step(latestPath.last()) ?: step
+                remove(InAppPresenter.Shown(closed = false, snoozedForMs = snooze, keepForVisit = back.screens != null))
             }
             after.dismiss || after.followOn -> {
                 if (after.submitted) {
@@ -618,6 +667,8 @@ internal class MessageDisplay(
                 }
                 remove(InAppPresenter.Shown(closed = true, followOn = if (after.followOn) after.componentId else null))
             }
+            // To a step on another screen, which one of the actions may have opened.
+            running == 0 && movingJob?.isActive != true -> movingTo?.let(::goOn)
         }
     }
 
@@ -629,7 +680,7 @@ internal class MessageDisplay(
         if (completed) return
         if (!now && questions(to).isNotEmpty()) return
         completed = true
-        locked = path.size
+        locked = latestPath.size
         val answers = answers()
         report("completed") { add("answers", answersJson(answers)) }
         if (path.size > 1) hooks.stepReached()
@@ -646,37 +697,71 @@ internal class MessageDisplay(
         val index = path.indexOf(to)
         // Not to the current step, or to one before a submit (format 9.4).
         if (index == path.lastIndex || (index in 0 until locked)) return
-        sendAnswered()
-        if (index >= 0) {
-            while (path.size > index + 1) path.removeAt(path.lastIndex)
-        } else {
-            path.add(to)
-        }
-        stepChanged(back = index >= 0)
+        moveTo(if (index >= 0) path.take(index + 1) else path + to)
     }
 
-    private fun stepChanged(back: Boolean) {
+    /** Goes on to the last step of [steps], the path from the first. */
+    private fun moveTo(steps: List<String>) {
+        sendAnswered()
+        goOn(steps)
+    }
+
+    private fun goOn(steps: List<String>) {
+        val to = steps.last()
+        movingJob?.cancel()
+        val fits = hooks.fits(to)
+        // One for another screen goes to wait there once the actions with it have run, such as a snooze.
+        if (if (fits) hooks.elementPresent(to) else running == 0) {
+            arrive(steps)
+            return
+        }
+        // A tour's step whose element isn't on screen: the step before stays up until it is, with no
+        // second Confirm (correction 17).
+        movingTo = steps
+        // It doesn't close by itself meanwhile.
+        pauseCountdown()
+        // Kept from here, as the element may take a while and the app may end first.
+        hooks.stepReached()
+        if (!fits) return
+        movingJob = scope.launch {
+            if (hooks.awaitElement(to)) {
+                arrive(steps)
+            } else {
+                report("failed") {
+                    addProperty("reason", "elementMissing")
+                    addProperty("stepId", to)
+                }
+                remove(InAppPresenter.Shown(closed = false))
+            }
+        }
+    }
+
+    private fun arrive(steps: List<String>) {
+        val back = steps.size < path.size
+        movingJob?.cancel()
+        movingTo = null
+        pauseCountdown()
+        // Never empty, as the drawing reads its last.
+        while (path.size > steps.size) path.removeAt(path.lastIndex)
+        if (path.size < steps.size) path.add(steps.last())
+        stepLeft = step.autoDismissMs
         problems.clear()
         // On another screen: it waits there, and goes on at this step when one of its screens
         // opens (correction 17).
         if (!hooks.fits(stepId)) {
-            waitForStep(keep = step.screens != null)
-            return
-        }
-        // A tour's step whose element isn't on screen waits for it, up to 5 seconds (correction 17).
-        if (!hooks.elementPresent(stepId)) {
-            waitForStep(keep = true)
+            remove(InAppPresenter.Shown(closed = false, keepForVisit = step.screens != null))
             return
         }
         wentBack = back
         stepChanges++
         settledAt = now() + STEP_SETTLE_MS
-        report("stepViewed") { addProperty("stepId", stepId) }
+        stepViewed()
         hooks.stepReached()
+        countDown()
     }
 
     /** The answers that count, from the steps on the path (format 10.1). */
-    fun answers(stepIds: List<String> = path.toList()): Map<String, Any> {
+    fun answers(stepIds: List<String> = latestPath): Map<String, Any> {
         val answers = LinkedHashMap<String, Any>()
         for (id in stepIds) {
             for (question in questions(id)) {
@@ -694,7 +779,7 @@ internal class MessageDisplay(
         return answers
     }
 
-    fun outcome(question: Component.Question): Outcome = Questions.outcome(question, entries[question.questionId], message.language)
+    fun outcome(question: Component.Question): Outcome = Questions.outcome(question, entries[question.key], message.language)
 
     /** The current step's answers, as the customer leaves it or it closes (format 15.2). */
     private fun sendAnswered() {
@@ -724,7 +809,7 @@ internal class MessageDisplay(
     private fun stepAnswered(): Boolean {
         val found = LinkedHashMap<String, String>()
         for (question in questions(stepId)) {
-            Questions.problem(question, outcome(question), words)?.let { found[question.questionId] = it }
+            Questions.problem(question, outcome(question), words)?.let { found[question.key] = it }
         }
         if (found.isEmpty()) return true
         problems.clear()
@@ -738,7 +823,8 @@ internal class MessageDisplay(
     /** On screen: the customer sees its first step, or the one it goes on at. */
     fun opened() {
         if (isGone) return
-        report("stepViewed") { addProperty("stepId", stepId) }
+        // Not for one shown again this visit: its first step counted then, as its display did.
+        if (resumed) stepViewed()
         if (path.size > 1) hooks.stepReached()
     }
 

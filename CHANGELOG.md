@@ -20,6 +20,8 @@ need to do anything to upgrade.
   README. **Action:** in-app messages are on by default and follow your workspace's setting. To keep
   them off in this app, pass `inApp = KiroraInAppOptions(enabled = false)`.
 - **`KiroraOptions.Builder`**, for Java apps: set only the options you need.
+- **`AuthenticationFailureReason`**, the name our other SDKs use for `AuthFailureReason`. In Kotlin you
+  can use either name; Java apps keep using `AuthFailureReason`.
 - **Dependencies:** Jetpack Compose UI and foundation (no Material), AndroidX Activity and AndroidX
   Startup. Compose UI is part of the public API, so it's on your compile classpath. If your app uses
   an older Compose version, Gradle raises it to the SDK's.
@@ -36,6 +38,13 @@ need to do anything to upgrade.
 - **Signing out behind a Wi-Fi sign-in page.** If the page answered in Kirora's place, the SDK
   stopped trying to remove the user's push registration, so the device could still get their
   notifications. It now tries again for up to 24 hours, until Kirora itself answers.
+  **Action:** none.
+- **Events tracked just before `logout()`.** An event tracked right before a sign-out could be
+  dropped instead of sent. The sign-out now waits for it, within its 5-second limit.
+  **Action:** none.
+- **`setPushConsent()` just before a change of user.** If the user signed out and someone else signed
+  in before the call finished, the choice could be recorded for the new user. It's now always recorded
+  for the user it was made for, or the call fails.
   **Action:** none.
 
 ## 0.1.0 (2026-11-23)

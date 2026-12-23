@@ -9,7 +9,6 @@ import android.view.ViewTreeObserver
 import android.view.Window
 import android.view.WindowManager
 import android.widget.FrameLayout
-import androidx.activity.ComponentActivity
 import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
 import androidx.compose.animation.core.MutableTransitionState
@@ -30,9 +29,11 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.findViewTreeLifecycleOwner
 import com.kirora.androidsdk.inapp.MessageDisplay
+import com.kirora.androidsdk.ui.BackInterceptor
 import com.kirora.androidsdk.ui.GuardedComposeView
 import com.kirora.androidsdk.ui.InAppElements
 import com.kirora.androidsdk.ui.InAppViewOwner
+import com.kirora.androidsdk.ui.interceptBack
 import com.kirora.androidsdk.utils.KiroraLogger
 import io.kirora.sdk.R
 import java.lang.ref.WeakReference
@@ -142,7 +143,7 @@ internal class OverlayHost(
     private val shown = MutableTransitionState(false)
     private var view: GuardedComposeView? = null
     private var owner: InAppViewOwner? = null
-    private var back: OnBackPressedCallback? = null
+    private var back: BackInterceptor? = null
     private val insets = mutableStateOf(PaddingValues())
     private val layout = ViewTreeObserver.OnGlobalLayoutListener { readInsets() }
 
@@ -172,11 +173,7 @@ internal class OverlayHost(
         decor.viewTreeObserver.addOnGlobalLayoutListener(layout)
         this.view = view
         readInsets()
-        if (tooltip && activity is ComponentActivity) {
-            back = object : OnBackPressedCallback(false) {
-                override fun handleOnBackPressed() = entry.display.back()
-            }.also { activity.onBackPressedDispatcher.addCallback(it) }
-        }
+        if (tooltip) back = interceptBack(view, enabled = false) { entry.display.back() }
         shown.targetState = true
         // Until its HTML has loaded nothing of it shows, so touches go to the screen under it.
         entry.whileLoading { loading -> view.touchable = !loading }
@@ -186,7 +183,7 @@ internal class OverlayHost(
 
     /** A tooltip hidden with its element leaves Back to the app. */
     private fun elementInView(seen: Boolean) {
-        back?.isEnabled = seen
+        back?.enabled = seen
         entry.inView(seen)
     }
 

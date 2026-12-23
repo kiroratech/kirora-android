@@ -18,7 +18,7 @@ internal class LayoutRulesTest {
         assertEquals(ScaleRows(11, joined = true), scaleRows(11, 272f))
         assertEquals(ScaleRows(5, joined = false), scaleRows(5, 280f))
         // Narrower still, it wraps with its rows evened out: 6 and 5, never 7 and 4.
-        assertEquals(ScaleRows(6, joined = false), scaleRows(11, 263f))
+        assertEquals(ScaleRows(6, joined = false), scaleRows(11, 256f))
         assertEquals(ScaleRows(1, joined = false), scaleRows(3, 20f))
     }
 
@@ -33,6 +33,8 @@ internal class LayoutRulesTest {
         assertEquals(null, widths(listOf(120, 40), fills = true, room = 200))
         // Side by side wherever the width isn't limited.
         assertEquals(listOf(100, 80), widths(listOf(100, 80), fills = true, room = null))
+        // Nor does a fixed width too small for its label stack there.
+        assertEquals(listOf(100), buttonWidths(listOf(100), listOf(60), listOf(false), null)?.toList())
         // A fixed width too small for its label.
         assertEquals(null, buttonWidths(listOf(100), listOf(60), listOf(false), 300))
     }

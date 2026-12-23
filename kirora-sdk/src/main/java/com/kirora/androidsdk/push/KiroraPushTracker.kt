@@ -1,6 +1,7 @@
 package com.kirora.androidsdk.push
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import com.kirora.androidsdk.net.KiroraApiClient
 import com.kirora.androidsdk.net.KiroraApiService
 import com.kirora.androidsdk.net.models.PushTrackingRequest
@@ -157,6 +158,7 @@ internal object KiroraPushTracker {
             plain == "." || plain == ".."
         }
 
+    @VisibleForTesting
     internal fun resetForTesting() {
         scope.cancel()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

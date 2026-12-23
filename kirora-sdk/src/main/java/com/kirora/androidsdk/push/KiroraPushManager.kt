@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.kirora.androidsdk.Kirora
@@ -310,13 +311,13 @@ internal class KiroraPushManager(
     }
 
     private suspend fun fetchFcmToken(): String? {
-        val b = bridge
-        if (b == null) {
+        val pushBridge = bridge
+        if (pushBridge == null) {
             KiroraLogger.e("Push needs the android-sdk-push artifact; no push token available.")
             return null
         }
         return try {
-            if (targetKind == PushTarget.FIREBASE_INSTALLATION_ID) b.fetchInstallationId() else b.fetchToken()
+            if (targetKind == PushTarget.FIREBASE_INSTALLATION_ID) pushBridge.fetchInstallationId() else pushBridge.fetchToken()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -379,6 +380,7 @@ internal class KiroraPushManager(
         return if (last.userSubject == subject && last.permission == GRANTED) last.pushAppId else null
     }
 
+    @VisibleForTesting
     internal val pendingCleanups: Int
         get() = cleanups.size
 
@@ -557,8 +559,8 @@ internal class KiroraPushManager(
             permissionAnswered(PushPermission.GRANTED, callback)
             return
         }
-        val b = bridge
-        if (b == null) {
+        val pushBridge = bridge
+        if (pushBridge == null) {
             KiroraLogger.e("Push needs the android-sdk-push artifact; permission request unsupported.")
             callback(PushPermission.UNSUPPORTED)
             return
@@ -568,7 +570,7 @@ internal class KiroraPushManager(
             permissionAnswered(PushPermission.DENIED, callback)
             return
         }
-        b.requestNotificationPermission(caller) { granted ->
+        pushBridge.requestNotificationPermission(caller) { granted ->
             when (granted) {
                 true -> permissionAnswered(if (notificationsEnabled()) PushPermission.GRANTED else PushPermission.DENIED, callback)
                 false -> permissionAnswered(PushPermission.DENIED, callback)
@@ -677,9 +679,9 @@ internal fun parseButtonsJson(jsonStr: String): List<KiroraNotificationButton> {
         val list = mutableListOf<KiroraNotificationButton>()
         val array = com.google.gson.JsonParser.parseString(jsonStr).asJsonArray
         for (element in array) {
-            val obj = element.asJsonObject
-            val title = obj.get("title")?.asString ?: continue
-            val url = obj.get("url")?.asString ?: continue
+            val buttonJson = element.asJsonObject
+            val title = buttonJson.get("title")?.asString ?: continue
+            val url = buttonJson.get("url")?.asString ?: continue
             // Buttons open web pages: https only.
             if (!url.startsWith("https://", ignoreCase = true)) continue
             list.add(KiroraNotificationButton(title, url))

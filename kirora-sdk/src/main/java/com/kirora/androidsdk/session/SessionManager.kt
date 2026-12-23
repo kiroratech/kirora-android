@@ -1,5 +1,6 @@
 package com.kirora.androidsdk.session
 
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -342,6 +343,7 @@ internal class SessionManager(
             }
         }
 
+        @VisibleForTesting
         internal fun resetForTesting() {
             processStarted = false
             foregroundCounted = false

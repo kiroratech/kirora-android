@@ -71,7 +71,7 @@ public fun KiroraPlacement(placementId: String, modifier: Modifier = Modifier) {
 private class InViewWatch(private val display: MessageDisplay, private val view: View) :
     ViewTreeObserver.OnDrawListener, View.OnAttachStateChangeListener {
     var coordinates: LayoutCoordinates? = null
-    private var told: Boolean? = null
+    private var lastInView: Boolean? = null
     /** The one listened to: a view's own changes as it's attached and detached. */
     private var observer: ViewTreeObserver? = null
     private var pending = false
@@ -99,7 +99,7 @@ private class InViewWatch(private val display: MessageDisplay, private val view:
         observer = null
         view.removeCallbacks(afterFrame)
         pending = false
-        tell(false)
+        reportInView(false)
     }
 
     override fun onDraw() {
@@ -113,13 +113,13 @@ private class InViewWatch(private val display: MessageDisplay, private val view:
         val part = Rect(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt())
         val window = Rect().also { view.getWindowVisibleDisplayFrame(it) }
         val visible = InAppElements.visibleInWindow(view, part)?.takeIf { it.intersect(window) }?.height() ?: 0
-        tell(height > 0 && visible >= minOf(height, view.resources.displayMetrics.heightPixels) / 2f)
+        reportInView(height > 0 && visible >= minOf(height, view.resources.displayMetrics.heightPixels) / 2f)
     }
 
-    private fun tell(inView: Boolean) {
-        if (inView == told) return
-        told = inView
-        InAppPlacements.inView(display, inView)
+    private fun reportInView(inView: Boolean) {
+        if (inView == lastInView) return
+        lastInView = inView
+        InAppPlacements.inView(display, this, inView)
     }
 }
 
@@ -170,7 +170,7 @@ public class KiroraPlacementView @JvmOverloads constructor(
 
     /** Lays the message out again, as a wrapper's layout won't, and tells its height if it's new. */
     private fun fitMessage() {
-        val tell = onHeightChange ?: return
+        val reportHeight = onHeightChange ?: return
         if (isAttachedToWindow && width > 0 && isLayoutRequested) {
             measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.EXACTLY))
             layout(left, top, right, bottom)
@@ -178,7 +178,7 @@ public class KiroraPlacementView @JvmOverloads constructor(
         val wanted = if (width > 0) getChildAt(0).measuredHeight else 0
         if (wanted == toldHeight) return
         toldHeight = wanted
-        tell(wanted)
+        reportHeight(wanted)
     }
 
     override fun requestLayout() {
@@ -299,7 +299,13 @@ internal object InAppPlacements {
     /** The same after a rotation, as the new screen may load before it shows the placement. */
     const val RECREATED_MS = 60_000L
 
-    fun inView(display: MessageDisplay, visible: Boolean) {
-        onInView?.invoke(display, visible)
+    /** The placements each message is in view in: two screens may both have one, as one fades into the other. */
+    private val inViewIn = java.util.WeakHashMap<MessageDisplay, MutableSet<Any>>()
+
+    /** [display] came into view in [placement], or left it. */
+    fun inView(display: MessageDisplay, placement: Any, visible: Boolean) {
+        val placements = inViewIn.getOrPut(display) { HashSet() }
+        if (visible) placements.add(placement) else placements.remove(placement)
+        onInView?.invoke(display, placements.isNotEmpty())
     }
 }

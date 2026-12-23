@@ -74,6 +74,8 @@ internal class InAppScreensTest {
     fun tearDown() {
         screens.destroy()
         ShadowLooper.idleMainLooper()
+        // A placement that left is kept a moment, in case it comes back: over before the next test.
+        org.robolectric.shadows.ShadowLooper.idleMainLooper(com.kirora.androidsdk.ui.InAppPlacements.RETURN_MS, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     private fun delivery(change: JsonObject.() -> Unit = {}): InAppDelivery =
@@ -320,8 +322,8 @@ internal class InAppScreensTest {
     fun aMessageTheCustomerAskedForSkipsItsScreenRules() {
         val delivery = delivery(rules("""{ "include": [ { "platform": "android", "value": "Checkout" } ] }"""))
         screens.screenViewed("Home")
-        assertEquals("planned: only on its screens", false, screens.fitsNow(delivery, asked = false))
-        assertEquals("asked for: wherever its rules point", true, screens.fitsNow(delivery, asked = true))
+        assertEquals("planned: only on its screens", false, screens.fitsNow(delivery, askedByCustomer = false))
+        assertEquals("asked for: wherever its rules point", true, screens.fitsNow(delivery, askedByCustomer = true))
     }
 
     @Test
@@ -333,7 +335,7 @@ internal class InAppScreensTest {
         }
         screens.screenViewed("Home")
         assertNull("planned", screens.readyIn(delivery))
-        assertEquals("asked for", 0L, screens.readyIn(delivery, asked = true))
+        assertEquals("asked for", 0L, screens.readyIn(delivery, askedByCustomer = true))
     }
 
     @Test

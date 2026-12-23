@@ -66,7 +66,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.kirora.androidsdk.inapp.Component
@@ -95,7 +94,7 @@ internal fun MessageFrame(
     val dark = isSystemInDarkTheme()
     val palette = remember(message, dark) { Palette(message.theme, dark) }
     val context = LocalContext.current
-    val calm = remember { calm(context) }
+    val reducedMotion = remember { prefersReducedMotion(context) }
     val mode = display.delivery.mode
     val inline = mode == "inline"
     val sideClose = mode == "banner" || inline
@@ -133,7 +132,7 @@ internal fun MessageFrame(
                     BoxWithConstraints(Modifier.weight(1f)) {
                         // This box's height: the frame's own maxHeight parameter would shadow it.
                         val tall = this.maxHeight
-                        Column(Modifier.verticalScroll(scroll)) { StepContent(display, calm, filling, scroll, tall, closeInset = inset.takeIf { closeOver }) }
+                        Column(Modifier.verticalScroll(scroll)) { StepContent(display, reducedMotion, filling, scroll, tall, closeInset = inset.takeIf { closeOver }) }
                     }
                 }
             } else if (inline) {
@@ -141,13 +140,13 @@ internal fun MessageFrame(
                 // content, never scrolling itself (a weighted or scrolling box would get no height).
                 Column(bodyModifier) {
                     Progress(display)
-                    StepContent(display, calm, filling, scroll = null)
+                    StepContent(display, reducedMotion, filling, scroll = null)
                 }
             } else {
                 // Once the step's words scroll, its last buttons move below them, with a rule
                 // above, unless they'd take more than a third of the message (as on the web).
                 val root = display.step.root as? Component.Container
-                val trailing = if (root != null && !root.row && !sideClose) trailingButtons(root.children) else 0
+                val trailing = if (root != null && !root.isRow && !sideClose) trailingButtons(root.children) else 0
                 var pinned by remember(display.stepId) { mutableStateOf(false) }
                 val canPin = trailing > 0 && maxHeight != null && trailing * 56 <= maxHeight.value / 3
                 // The words' box: its height, and the most it may take.
@@ -179,7 +178,7 @@ internal fun MessageFrame(
                     ) {
                         Column(Modifier.verticalScroll(scroll)) {
                             Progress(display, inset.takeIf { closeOver })
-                            StepContent(display, calm, filling, scroll, without = if (pin) trailing else 0, closeInset = inset.takeIf { closeOver })
+                            StepContent(display, reducedMotion, filling, scroll, without = if (pin) trailing else 0, closeInset = inset.takeIf { closeOver })
                         }
                         // While there's more below, the words' last 40 fade into the message's colour.
                         if (measured && scroll.canScrollForward) {
@@ -207,7 +206,7 @@ internal fun MessageFrame(
             Box(frame) {
                 // First, so that focus and screen readers reach it before the message, but drawn on top.
                 val scrolled by remember { derivedStateOf { scroll.value > 0 } }
-                val overPicture = remember(root, inset) { !display.showsProgress && firstUnderClose(root, inset) == null }
+                val overPicture = remember(root, inset) { !display.showsProgress && KeepClear(root, inset).overPicture }
                 val under = palette.color(fill) ?: palette.background
                 CloseControl(
                     display,
@@ -272,8 +271,8 @@ private fun firstHeading(component: Component): Component.Text? =
 
 /** The step on screen, changing as format 12.1 asks: none, a fade or a slide, never with reduced motion. */
 @Composable
-private fun StepContent(display: MessageDisplay, calm: Boolean, filling: Boolean, scroll: ScrollState?, tall: Dp? = null, without: Int = 0, closeInset: Int? = null) {
-    val kind = if (calm) "none" else display.message.animation.step
+private fun StepContent(display: MessageDisplay, reducedMotion: Boolean, filling: Boolean, scroll: ScrollState?, tall: Dp? = null, without: Int = 0, closeInset: Int? = null) {
+    val kind = if (reducedMotion) "none" else display.message.animation.step
     AnimatedContent(
         targetState = display.stepId,
         transitionSpec = {
@@ -298,63 +297,13 @@ private fun StepContent(display: MessageDisplay, calm: Boolean, filling: Boolean
             runCatching { requester.requestFocus() }
         }
         val whole = if (focus.heading == null) focus.target else Modifier
-        val under = remember(step, closeInset) {
-            closeInset?.takeUnless { display.showsProgress }?.let { firstUnderClose(root, it) }
+        val clear = remember(step, closeInset) {
+            closeInset?.takeUnless { display.showsProgress }?.let { KeepClear(step.root, it) }
         }
-        CompositionLocalProvider(LocalStepFocus provides focus, LocalUnderClose provides under) {
+        CompositionLocalProvider(LocalStepFocus provides focus, LocalKeepClear provides clear) {
             Draw(root, whole.fillMaxWidth().then(if (tall != null) Modifier.heightIn(min = tall) else Modifier), boxOnFrame = true, footDown = tall != null)
         }
     }
-}
-
-/**
- * What's [first] in a step whose close button is over its corner, and how it keeps [clear] of it.
- * A question's control, or tabs, which may hold one, keeps the step's width: the question's label
- * makes room ([labelOnly]), or without one it starts below the button.
- */
-internal class UnderClose(val first: Component, val labelOnly: Boolean, val clear: Modifier)
-
-internal val LocalUnderClose = staticCompositionLocalOf<UnderClose?> { null }
-
-/** The least height from a message's top that clears the close button's cross, [inset] from it. */
-private fun closeBottom(inset: Int) = inset + 34
-
-/**
- * What's first in the step from [root] down, if it must keep clear of the close button [inset]
- * from the corner; a picture, a video or HTML goes under it instead (correction 24).
- */
-private fun firstUnderClose(root: Component, inset: Int): UnderClose? {
-    var first = root
-    var end = 0
-    var top = 0
-    var centred = false
-    while (first is Component.Container) {
-        end += first.padding.end
-        top += first.padding.top
-        if (first.row) break
-        centred = first.align == "center"
-        first = first.children.firstOrNull() ?: return null
-    }
-    when (first) {
-        is Component.Image, is Component.Video, is Component.Html, is Component.Stack -> return null
-        is Component.Text -> centred = centred || first.align == "center"
-        else -> Unit
-    }
-    val room = (inset + TOUCH.value.toInt() - end).coerceAtLeast(0).dp
-    val least = (closeBottom(inset) - top).coerceAtLeast(0).dp
-    // A checkbox's words are beside it, so it makes room as text does.
-    val question = (first as? Component.Question)?.takeIf { it !is Component.Checkbox }
-    if (first is Component.Tabs || question?.showLabel == false) {
-        val below = (inset + TOUCH.value.toInt() - top).coerceAtLeast(0).dp
-        return UnderClose(first, labelOnly = false, Modifier.padding(top = below))
-    }
-    return UnderClose(first, labelOnly = question != null, Modifier.layout { measurable, constraints ->
-        val after = room.roundToPx()
-        // Centred words keep as much clear on the other side, to stay in the middle.
-        val before = if (centred) after else 0
-        val placeable = measurable.measure(constraints.offset(horizontal = -(before + after)))
-        layout(placeable.width + before + after, maxOf(placeable.height, least.roundToPx())) { placeable.placeRelative(before, 0) }
-    })
 }
 
 private val MessageDisplay.showsProgress: Boolean get() = message.progress != "none" && message.steps.size > 1
@@ -369,13 +318,12 @@ private fun Progress(display: MessageDisplay, closeInset: Int? = null) {
     val message = display.message
     val count = message.steps.size
     val palette = LocalPalette.current
-    val index = message.steps.indexOfFirst { it.id == display.stepId }
-    val english = message.language.lowercase().let { it == "en" || it.startsWith("en-") }
-    val words = if (english) "Step ${index + 1} of $count" else "${index + 1} / $count"
+    val words = display.words.stepOf(display.stepNumber, count, message.language)
     val start = (display.step.root as? Component.Container)?.padding?.start ?: 0
     val top = (display.step.root as? Component.Container)?.padding?.top ?: 0
-    val end = if (closeInset != null) closeInset + TOUCH.value.toInt() else 16
-    val least = if (closeInset != null) maxOf(20, closeBottom(closeInset) - top) else 20
+    val end = if (closeInset != null) closeEnd(closeInset) else 16
+    // The step below it starts with its own padding.
+    val least = if (closeInset != null) maxOf(20, closeEnd(closeInset) - 2 * top) else 20
     val place = Modifier.padding(start = start.dp, top = top.dp, end = end.dp).heightIn(min = least.dp)
     if (message.progress == "text") {
         BasicText(
@@ -391,7 +339,7 @@ private fun Progress(display: MessageDisplay, closeInset: Int? = null) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         repeat(count) { dot ->
-            Box(Modifier.size(6.dp).background(if (dot == index) palette.accent else palette.accent.copy(alpha = 0.35f), RoundedCornerShape(3.dp)))
+            Box(Modifier.size(6.dp).background(if (dot + 1 == display.stepNumber) palette.accent else palette.accent.copy(alpha = 0.35f), RoundedCornerShape(3.dp)))
         }
     }
 }
@@ -440,8 +388,8 @@ internal fun CloseControl(display: MessageDisplay, modifier: Modifier = Modifier
 
 /** [this] container holding only [children], inside [padding]. */
 private fun Component.Container.with(children: List<Component>, padding: Padding) = Component.Container(
-    id, row, children, gap, align, justify, padding, width, height, backgroundColor, gradient, borderColor,
-    borderRadius, effects, actions, label, scrollable
+    id, isRow, children, gap, align, justify, padding, width, height, backgroundColor, gradient, borderColor,
+    borderRadius, effects, actions, label, scrollable, asksToFill
 )
 
 /** The step's last [count] buttons, below its scrolling words: its side and bottom padding, 12 above, and a rule. */

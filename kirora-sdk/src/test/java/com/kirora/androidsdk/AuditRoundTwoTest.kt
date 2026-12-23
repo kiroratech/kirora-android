@@ -37,6 +37,21 @@ internal class AuditRoundTwoTest : KiroraTestBase() {
     }
 
     @Test
+    fun aSignOutSendsAnEventStillBeingWritten() = runBlocking {
+        val kirora = signedIn()
+        val token = kirora.identity.user!!.token
+        val release = CountDownLatch(1)
+        Kirora.holdQueueForTesting(release)
+        kirora.track("Purchase")
+        val leaving = async { kirora.logout() }
+        delay(100)
+        release.countDown()
+        leaving.await()
+        assertTrue("${fake.sentEventNames}", "Purchase" in fake.sentEventNames)
+        assertEquals("as whoever signed out", "Bearer $token", fake.batchAuthorizations.last())
+    }
+
+    @Test
     fun aSignInAbandonedByLogoutNoLongerCountsAsUnderWay() = runBlocking {
         withSignInUnderWay(push = KiroraPushOptions()) { kirora ->
             kirora.logout()

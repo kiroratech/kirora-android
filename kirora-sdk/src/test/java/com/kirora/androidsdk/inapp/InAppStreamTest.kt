@@ -111,6 +111,44 @@ internal class InAppStreamTest : KiroraTestBase() {
         assertFalse(body.has("stateVersion"))
     }
 
+    private fun appVersion(version: String?) {
+        org.robolectric.Shadows.shadowOf(context.packageManager).getInternalMutablePackageInfo(context.packageName).versionName = version
+    }
+
+    /** Under a wrapper too, whose own name is the details' platform. */
+    @Test
+    fun theAppsVersionGoesWithTheSdkDetails() = runBlocking {
+        appVersion("2.4.0")
+        Kirora.setWrapperSdk("kirora-react-native", "1.2.0")
+        try {
+            val kirora = client()
+            kirora.identify(jwt("user-a"))
+            foreground()
+            stream(1).connected()
+            assertEquals("""{"platform":"android","version":"2.4.0"}""", fake.inAppConnects.first().getAsJsonObject("sdk").get("app").toString())
+            waitUntil(message = "connected") { kirora.session.streamId != null }
+            kirora.inApp!!.placementAdded("home_top")
+            waitUntil(message = "details") { fake.inAppSdkDetails.size == 1 }
+            assertEquals("""{"platform":"android","version":"2.4.0"}""", fake.inAppSdkDetails.single().get("app").toString())
+        } finally {
+            com.kirora.androidsdk.utils.SdkInfo.resetForTesting()
+        }
+    }
+
+    @Test
+    fun anAppWithNoVersionSendsNone() = runBlocking {
+        for (version in listOf(null, " ")) {
+            fake.inAppConnects.clear()
+            appVersion(version)
+            val kirora = client()
+            kirora.identify(jwt("user-a"))
+            foreground()
+            waitUntil(message = "connect") { fake.inAppConnects.isNotEmpty() }
+            assertFalse(fake.inAppConnects.first().getAsJsonObject("sdk").has("app"))
+            kirora.logout()
+        }
+    }
+
     @Test
     fun noStreamWhileTheAppIsInTheBackground() = runBlocking {
         val kirora = client()
@@ -840,8 +878,8 @@ internal class InAppStreamTest : KiroraTestBase() {
         override fun visitEnded() {
             visitsEnded++
         }
-        override fun readyIn(delivery: InAppDelivery, asked: Boolean): Long? = if (ready) 0L else null
-        override fun fitsNow(delivery: InAppDelivery, asked: Boolean) = fits || asked
+        override fun readyIn(delivery: InAppDelivery, askedByCustomer: Boolean): Long? = if (ready) 0L else null
+        override fun fitsNow(delivery: InAppDelivery, askedByCustomer: Boolean) = fits || askedByCustomer
         @Volatile var placed = false
         override fun placed(delivery: InAppDelivery) = placed
         val takenDown = CopyOnWriteArrayList<String>()
@@ -1447,10 +1485,11 @@ internal class InAppStreamTest : KiroraTestBase() {
         inAppFolder.mkdirs()
         java.io.File(inAppFolder, "state.json").writeText("""{"subject":"u1"}""")
         java.io.File(inAppFolder, "closed.json").writeText("""{"subject":"u1"}""")
-        fun report(reportId: Int, type: String, own: Boolean = false) =
-            """{"owner":"u1","own":$own,"report":{"reportId":"${id(reportId)}","type":"$type"}}"""
+        fun report(reportId: Int, type: String, own: Boolean = false, reason: String = "") =
+            """{"owner":"u1","own":$own,"report":{"reportId":"${id(reportId)}","type":"$type","reason":"$reason"}}"""
         return java.io.File(inAppFolder, "reports.json").apply {
-            writeText("[" + listOf(report(1, "displayed"), report(2, "answered"), report(3, "clicked"), report(4, "clicked", own = true), report(5, "completed")).joinToString() + "]")
+            writeText("[" + listOf(report(1, "displayed"), report(2, "answered"), report(3, "clicked"), report(4, "clicked", own = true), report(5, "completed"),
+                report(6, "dismissed", reason = "autoDismiss"), report(7, "dismissed", reason = "completed")).joinToString() + "]")
         }
     }
 
@@ -1462,7 +1501,7 @@ internal class InAppStreamTest : KiroraTestBase() {
     @Test
     fun withInAppOffOnlyAnswersAreKeptAndTheyGoOnceItIsOnAgain() = runBlocking {
         val reports = saveWhileOn()
-        val answers = listOf(id(2), id(4), id(5))
+        val answers = listOf(id(2), id(4), id(5), id(7))
         val off = clientWithInAppOff()
         waitUntil(message = "only answers left") { savedReports(reports) == answers && inAppFolder.list()!!.toList() == listOf("reports.json") }
         // Withdrawing consent leaves them too, and nothing is sent while it's off.
@@ -2060,10 +2099,11 @@ internal class InAppStreamTest : KiroraTestBase() {
         val activity = org.robolectric.Robolectric.buildActivity(android.app.Activity::class.java).setup().get()
         val askedToScroll = java.util.concurrent.CopyOnWriteArrayList<String>()
         var scroll: () -> Boolean = { false }
+        val visit = java.io.File(context.filesDir, "ended-tour.json").apply { delete() }
         val presenter = com.kirora.androidsdk.inapp.ui.InAppScreens(context as android.app.Application, object : com.kirora.androidsdk.inapp.ui.ScreensClient {
             override val wrapperElementScroller: suspend (String) -> Boolean = { askedToScroll.add(it); scroll() }
-            override var visitId: String? = null
-            override var visitFile: java.io.File? = null
+            override var visitId: String? = "visit"
+            override var visitFile: java.io.File? = visit
             override val linkSchemes = emptySet<String>()
             override val handleDeepLink: ((String) -> Boolean)? = null
             override val handleInAppAction: ((com.kirora.androidsdk.model.KiroraInAppAction) -> Unit)? = null
@@ -2094,7 +2134,7 @@ internal class InAppStreamTest : KiroraTestBase() {
         suspend fun show(): Pair<MessageDisplay, kotlinx.coroutines.Deferred<InAppPresenter.Shown>> {
             val shown = async(kotlinx.coroutines.Dispatchers.Default) { presenter.show(delivery, session) }
             pump {
-                if (shown.isCompleted) throw AssertionError("not shown: " + (shown.getCompletionExceptionOrNull() ?: shown.getCompleted().let { "closed=${it.closed} keep=${it.keep}" }))
+                if (shown.isCompleted) throw AssertionError("not shown: " + (shown.getCompletionExceptionOrNull() ?: shown.getCompleted().let { "closed=${it.closed} keep=${it.keepForVisit}" }))
                 presenter.displayForTesting(id) != null
             }
             return presenter.displayForTesting(id)!! to shown
@@ -2106,7 +2146,7 @@ internal class InAppStreamTest : KiroraTestBase() {
         val (first, firstShown) = show()
         first.press()
         pump { firstShown.isCompleted }
-        assertTrue("kept for the visit", firstShown.await().keep)
+        assertTrue("kept for the visit", firstShown.await().keepForVisit)
         assertNull("not on its screen", presenter.readyIn(delivery))
         presenter.screenViewed("Checkout")
         assertTrue("waits for its element", presenter.readyIn(delivery)!! in 1L..5_000L)
@@ -2143,6 +2183,9 @@ internal class InAppStreamTest : KiroraTestBase() {
         assertTrue(presenter.readyIn(delivery)!! in 1L..5_000L)
         org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofSeconds(6))
         assertNull(presenter.readyIn(delivery))
+        waitUntil(message = "saved as ended, so a restart doesn't bring it back") {
+            visit.exists() && "\"ended\":true" in visit.readText() && "step_2" !in visit.readText()
+        }
         fun sent() = fake.inAppReports.flatMap { it.getAsJsonArray("reports").map { r -> r.asJsonObject } }
         waitUntil(timeoutMs = 25_000, message = "reported") { sent().any { it.get("reason")?.asString == "elementMissing" } }
         val failed = sent().single { it.get("reason")?.asString == "elementMissing" }.toString()
@@ -2150,7 +2193,7 @@ internal class InAppStreamTest : KiroraTestBase() {
         assertTrue(failed, failed.contains(first.displayId) && failed.contains("step_2"))
         assertNull("not this visit", presenter.readyIn(delivery))
         presenter.askedAgain(id)
-        assertEquals("asked for: from its first step", 0L, presenter.readyIn(delivery, asked = true))
+        assertEquals("asked for: from its first step", 0L, presenter.readyIn(delivery, askedByCustomer = true))
         presenter.visitEnded()
         assertEquals("the next visit, from its first step", 0L, presenter.readyIn(delivery))
         presenter.destroy()
@@ -2213,5 +2256,68 @@ internal class InAppStreamTest : KiroraTestBase() {
     private companion object {
         const val UNREAD = "55555555-5555-4555-8555-555555555555"
         const val READ = "66666666-6666-4666-8666-666666666666"
+    }
+
+    /** Custom HTML the app hasn't allowed is never held or shown, and Kirora is told. */
+    @Test
+    fun customHtmlIsReportedUnsupportedUnlessTheAppAllowsIt() = runBlocking {
+        val withHtml = deliveryJson {
+            add("steps", com.google.gson.JsonParser.parseString("""[ { "id": "s", "root": { "type": "column", "children": [
+                { "type": "html", "id": "h", "title": "Promo", "html": "<p>Hello</p>" } ] } } ]"""))
+        }
+        val kirora = client()
+        val presenter = FakePresenter()
+        kirora.inApp!!.presenter = presenter
+        kirora.identify(jwt("user-a"))
+        foreground()
+        val first = stream(1)
+        first.connected()
+        first.delivery(withHtml)
+        waitUntil(message = "reported") { fake.sentInAppReports.isNotEmpty() }
+        val report = fake.sentInAppReports.single()
+        assertEquals("unsupported", report.get("type").asString)
+        assertEquals("html", report.get("feature").asString)
+        assertTrue(kirora.session.heldForTesting().isEmpty())
+        assertTrue(presenter.drawn.isEmpty() && fake.inAppConfirms.isEmpty())
+    }
+
+    @Test
+    fun customHtmlIsShownWhenTheAppAllowsIt() = runBlocking {
+        val kirora = client(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, allowCustomHtml = true))
+        kirora.identify(jwt("user-a"))
+        foreground()
+        val first = stream(1)
+        first.connected()
+        first.delivery(deliveryJson {
+            add("steps", com.google.gson.JsonParser.parseString("""[ { "id": "s", "root": { "type": "column", "children": [
+                { "type": "html", "id": "h", "title": "Promo", "html": "<p>Hello</p>" } ] } } ]"""))
+        })
+        waitUntil(message = "held") { kirora.session.heldForTesting().size == 1 }
+        assertTrue(fake.inAppReports.isEmpty())
+    }
+
+    /** A button that opens another message while the stream reconnects waits for the new stream's id. */
+    @Test
+    fun aFollowOnMessageWaitsForTheStreamToReconnect() = runBlocking {
+        val kirora = client()
+        val presenter = FakePresenter()
+        kirora.inApp!!.presenter = presenter
+        kirora.identify(jwt("user-a"))
+        foreground()
+        val first = stream(1)
+        first.connected()
+        first.delivery(deliveryJson())
+        waitUntil(message = "drawn") { presenter.drawn.size == 1 }
+        first.end()
+        waitUntil(message = "disconnected") { kirora.session.streamId == null }
+        presenter.gone.complete(InAppPresenter.Shown(closed = true, followOn = "more"))
+        delay(150)
+        assertTrue("no stream to name yet", fake.followOnRequests.isEmpty())
+        stream(2).connected(streamId = "55555555-5555-4555-8555-555555555555")
+        waitUntil(message = "asked") { fake.followOnRequests.size == 1 }
+        val (from, body) = fake.followOnRequests.single()
+        assertEquals("11111111-1111-4111-8111-111111111111", from)
+        assertEquals("more", body.get("componentId").asString)
+        assertEquals("55555555-5555-4555-8555-555555555555", body.get("streamId").asString)
     }
 }

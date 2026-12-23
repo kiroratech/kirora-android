@@ -74,6 +74,17 @@ internal class InAppFixturesTest {
     }
 
     @Test
+    fun everyLinkCarriesItsAnswersAsEverySdkWritesThem() {
+        for ((_, text) in folder("in-app-answer-links")) for (case in JsonParser.parseString(text).asJsonArray.map { it.asJsonObject }) {
+            val answers = case.getAsJsonObject("answers")
+            val parameters = case.getAsJsonArray("answerParameters").map { it.asJsonObject }.mapNotNull { parameter ->
+                answers.get(parameter.get("questionId").asString)?.let { parameter.get("name").asString to it.asString }
+            }
+            assertEquals(case.get("case").asString, case.get("opens").asString, Questions.link(case.get("url").asString, parameters))
+        }
+    }
+
+    @Test
     fun everyConformanceCaseIsReadAndDrawn() {
         val failed = ArrayList<String>()
         var drawn = 0
@@ -152,7 +163,7 @@ internal class InAppFixturesTest {
         val accepted = folder("in-app-format-refused").mapNotNull { (file, text) ->
             val fixture = JsonParser.parseString(text).asJsonObject
             val checked = DeliveryCheck.check(fixture.get("delivery"), allowed)
-            if (checked is Checked.Ok) "$file: accepted (${fixture.get("description").asString})" else null
+            if (checked is Checked.Ok) "$file: accepted (${fixture.get("description") ?: fixture.get("problems")})" else null
         }
         assertEquals(accepted.joinToString("\n"), 0, accepted.size)
     }

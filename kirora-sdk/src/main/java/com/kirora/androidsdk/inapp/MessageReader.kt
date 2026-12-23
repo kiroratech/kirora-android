@@ -27,7 +27,15 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
     private var videos = 0
     /** Steps that actions go to: each must be one of the delivery's (format 19.3). */
     private val stepTargets = ArrayList<String>()
-    private val questionIds = HashSet<String>()
+    private val questions = HashMap<String, MutableList<QuestionPlace>>()
+    /** Questions whose answer an action passes on. */
+    private val passedOn = ArrayList<String>()
+    /** The tabs around the component being read, outermost first: each block's number, and the tab's. */
+    private var tabsAround = emptyList<Pair<Int, Int>>()
+    private var tabBlocks = 0
+
+    /** One place a question is asked: by a choicePicker with [options], or null for anything typed or ticked. */
+    private class QuestionPlace(val options: List<Option>?, val multiple: Boolean, val tabs: List<Pair<Int, Int>>)
 
     companion object {
         /** The inbox's look: the workspace's default theme from `connected` (template 5.3); null if it can't be read. */
@@ -89,7 +97,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
 
     // ---- JSON reading --------------------------------------------------------------------------
 
-    private fun obj(value: JsonElement?): JsonObject = value as? JsonObject ?: invalid()
+    private fun jsonObject(value: JsonElement?): JsonObject = value as? JsonObject ?: invalid()
 
     private fun string(value: JsonElement?, max: Int = Int.MAX_VALUE, min: Int = 0): String {
         val text = (value as? JsonPrimitive)?.takeIf { it.isString }?.asString ?: invalid()
@@ -173,7 +181,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
 
     /** A duration object (`{ value, unit }`) in ms, within [min] and [max]. */
     private fun duration(value: JsonElement?, min: Long, max: Long): Long {
-        val json = obj(value)
+        val json = jsonObject(value)
         val unit = when (string(json.get("unit"))) {
             "seconds" -> 1_000L
             "minutes" -> 60_000L
@@ -184,6 +192,9 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
         val total = integer(json.get("value"), 0, 1_000_000_000L) * unit
         return if (total in min..max) total else invalid()
     }
+
+    private fun autoDismiss(json: JsonObject): Long? =
+        json.get("autoDismiss")?.takeUnless { it.isJsonNull }?.let { duration(it, 3_000, 600_000) }
 
     private fun padding(value: JsonElement?): Padding? {
         if (value == null || value.isJsonNull) return null
@@ -219,13 +230,13 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
 
     private fun gradient(value: JsonElement?): Gradient? {
         if (value == null || value.isJsonNull) return null
-        val json = obj(value)
+        val json = jsonObject(value)
         // A later format's: only the look, so the background colour is drawn alone.
         if (string(json.get("type")) != "linear") return null
         return Gradient(
             angle = int(json.get("angle"), 0, 359),
             stops = array(json.get("stops"), 2, 5).map {
-                val stop = obj(it)
+                val stop = jsonObject(it)
                 (colorValue(stop.get("color")) ?: invalid()) to int(stop.get("at"), 0, 100)
             }
         )
@@ -241,7 +252,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
     // ---- The delivery --------------------------------------------------------------------------
 
     private fun message(json: JsonObject): Message {
-        val display = obj(json.get("display"))
+        val display = jsonObject(json.get("display"))
         val mode = string(display.get("mode"))
         when (mode) {
             "modal", "fullscreen", "banner", "inline", "tooltip" -> Unit
@@ -264,12 +275,14 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
             "tooltip" -> choice(display.get("position"), TOOLTIP_POSITIONS, "auto")
             else -> choice(display.get("position"), listOf("top", "center", "bottom"), "center")
         }
-        val steps = array(json.get("steps"), 1, MAX_STEPS).map { step(obj(it), mode) }
+        val steps = array(json.get("steps"), 1, MAX_STEPS).map { step(jsonObject(it), mode) }
         val ids = steps.map { it.id }
         if (ids.toSet().size != ids.size || stepTargets.any { it !in ids } || steps.any { s -> s.next != null && s.next !in ids }) {
             invalid()
         }
-        val animation = json.get("animation")?.takeUnless { it.isJsonNull }?.let { obj(it) } ?: JsonObject()
+        // What the customer types, or several choices, never reach a link or the app's own action (correction 25).
+        if (passedOn.any { id -> questions[id].orEmpty().any { it.options == null || it.multiple } }) invalid()
+        val animation = json.get("animation")?.takeUnless { it.isJsonNull }?.let { jsonObject(it) } ?: JsonObject()
         val enter = choice(animation.get("enter"), MOTIONS, "fade")
         return Message(
             language = string(json.get("language"), 35, 2),
@@ -280,13 +293,11 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
                 placementId = if (mode == "inline") id(display.get("placementId")) else null,
                 dismissible = mode == "inline" && flag(display.get("dismissible")),
                 elementId = if (mode == "tooltip") id(display.get("elementId")) else null,
-                spotlight = if (mode == "tooltip") display.get("spotlight")?.takeUnless { it.isJsonNull }?.let { spotlight(obj(it)) } else null,
+                spotlight = if (mode == "tooltip") display.get("spotlight")?.takeUnless { it.isJsonNull }?.let { spotlight(jsonObject(it)) } else null,
                 dismissOnOutsideTap = mode == "modal" && flag(display.get("dismissOnOutsideTap")),
                 maxWidth = if (mode == "modal") optionalInt(display.get("maxWidth"), 280, 960) ?: 400 else 400,
                 overlay = if (mode == "modal") overlay(display.get("overlayColor"), display.get("overlayOpacity")) else 0x80000000.toInt(),
-                autoDismissMs = if (mode == "modal" || mode == "banner") {
-                    display.get("autoDismiss")?.takeUnless { it.isJsonNull }?.let { duration(it, 3_000, 600_000) }
-                } else null,
+                autoDismissMs = if (mode == "modal" || mode == "banner") autoDismiss(display) else null,
                 delayMs = delayMs
             ),
             trigger = trigger,
@@ -296,10 +307,10 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
                 exit = choice(animation.get("exit"), MOTIONS, enter),
                 step = choice(animation.get("step"), listOf("none", "fade", "slide"), "none")
             ),
-            theme = theme(obj(json.get("theme"))),
+            theme = theme(jsonObject(json.get("theme"))),
             progress = choice(json.get("progress"), listOf("none", "dots", "text"), "none"),
             steps = steps,
-            pageRules = json.get("pageRules")?.takeUnless { it.isJsonNull }?.let { pageRules(obj(it)) }
+            pageRules = json.get("pageRules")?.takeUnless { it.isJsonNull }?.let { pageRules(jsonObject(it)) }
         )
     }
 
@@ -312,11 +323,14 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
     private fun step(json: JsonObject, mode: String): Step {
         val root = resolve(json.get("root"), 1)
         // An answer on choosing stands for the step's submit: never beside another question.
-        val questions = Message.questionsIn(root)
-        if (questions.size > 1 && questions.any { it is Component.ChoicePicker && it.submitOnChoose }) invalid()
+        val questionsAsked = Message.questionsIn(root)
+        if (questionsAsked.distinctBy { it.questionId }.size > 1 && questionsAsked.any { it is Component.ChoicePicker && it.submitOnChoose }) invalid()
+        // Only these close by themselves, and never while they ask something (correction 25).
+        val autoDismissMs = if (mode == "modal" || mode == "banner") autoDismiss(json) else null
+        if (autoDismissMs != null && questionsAsked.isNotEmpty()) invalid()
         val next = json.get("next")?.takeUnless { it.isJsonNull }?.let { id(it) }
-        val target = json.get("target")?.takeUnless { it.isJsonNull }?.let { obj(it) }
-        val pages = json.get("pageRules")?.takeUnless { it.isJsonNull }?.let { obj(it) }
+        val target = json.get("target")?.takeUnless { it.isJsonNull }?.let { jsonObject(it) }
+        val pages = json.get("pageRules")?.takeUnless { it.isJsonNull }?.let { jsonObject(it) }
         // Only a tooltip points at an element; and a step's pages only include.
         if ((target != null && mode != "tooltip") || pages?.has("exclude") == true) invalid()
         return Step(
@@ -326,14 +340,15 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
             target = target?.let {
                 StepTarget(id(it.get("elementId")), optionalChoice(it.get("position"), TOOLTIP_POSITIONS, "auto"))
             },
-            screens = pages?.let { rules(it.get("include")) ?: invalid() }?.also { if (it.isEmpty()) invalid() }
+            screens = pages?.let { rules(it.get("include")) ?: invalid() }?.also { if (it.isEmpty()) invalid() },
+            autoDismissMs = autoDismissMs
         )
     }
 
     private fun theme(json: JsonObject): Theme {
         val colors = LinkedHashMap<String, ColorPair>()
-        for ((name, value) in obj(json.get("colors")).entrySet()) {
-            val pair = obj(value)
+        for ((name, value) in jsonObject(json.get("colors")).entrySet()) {
+            val pair = jsonObject(value)
             val light = string(pair.get("light"))
             val dark = string(pair.get("dark"))
             if (!NAME.matches(name) || !COLOR.matches(light) || !COLOR.matches(dark)) invalid()
@@ -360,7 +375,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
     private fun rules(value: JsonElement?): List<PageRule>? {
         if (value == null || value.isJsonNull) return null
         return array(value, 0, 20).map {
-            val rule = obj(it)
+            val rule = jsonObject(it)
             val platform = string(rule.get("platform"))
             // Never matched here, so whatever it holds is ignored.
             if (platform != "android" && platform != "any") return@map PageRule(platform, "", null)
@@ -375,10 +390,10 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
     }
 
     private fun trigger(value: JsonElement): Trigger {
-        val json = obj(value)
+        val json = jsonObject(value)
         val where = json.get("where")?.takeUnless { it.isJsonNull }?.let { list ->
             array(list, 1, 5).map {
-                val rule = obj(it)
+                val rule = jsonObject(it)
                 val operator = string(rule.get("operator"))
                 // A later format's: when the message shows can't be decided.
                 if (operator !in listOf("equals", "lte", "gte")) unsupported(operator)
@@ -394,7 +409,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
 
     /** A component, with each type this SDK can't draw replaced by its fallback (format 13.3). */
     private fun resolve(value: JsonElement?, depth: Int): Component {
-        val json = obj(value)
+        val json = jsonObject(value)
         return try {
             component(json, depth)
         } catch (unknown: Unknown) {
@@ -417,7 +432,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
         }
         fun spans(): List<Span>? = json.get("spans")?.takeUnless { it.isJsonNull }?.let { list ->
             array(list, 1, 20).map {
-                val span = obj(it)
+                val span = jsonObject(it)
                 Span(
                     text = string(span.get("text"), 1000, 1),
                     bold = flag(span.get("bold")),
@@ -433,7 +448,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
                 val actions = withActions()
                 Component.Container(
                     id = componentId,
-                    row = type == "row",
+                    isRow = type == "row",
                     children = children(0, 30),
                     gap = optionalInt(json.get("gap"), 0, 64) ?: 0,
                     align = choice(json.get("align"), listOf("start", "center", "end", "stretch"), "stretch"),
@@ -450,7 +465,8 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
                     // Required with actions.
                     label = if (actions != null) string(json.get("label"), 200, 1) else optionalString(json.get("label"), 200),
                     // Only a row scrolls.
-                    scrollable = if (type == "row") flag(json.get("scrollable")) else if (json.has("scrollable")) invalid() else false
+                    scrollable = if (type == "row") flag(json.get("scrollable")) else if (json.has("scrollable")) invalid() else false,
+                    asksToFill = json.get("width")?.takeIf { it.isJsonPrimitive }?.asString == "fill"
                 )
             }
             "progress" -> Component.Progress(
@@ -463,16 +479,21 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
                 fullColor = colorValue(json.get("fullColor")),
                 height = optionalInt(json.get("height"), 4, 24) ?: 8
             )
-            "tabs" -> Component.Tabs(
-                id = componentId,
-                tabs = array(json.get("tabs"), 2, 4).map {
-                    val tab = obj(it)
-                    Component.Tab(
-                        label = string(tab.get("label"), 40, 1),
-                        children = array(tab.get("children"), 1, 30).map { child -> resolve(child, depth + 1) }
-                    )
-                }
-            )
+            "tabs" -> {
+                val around = tabsAround
+                val block = tabBlocks++
+                Component.Tabs(
+                    id = componentId,
+                    tabs = array(json.get("tabs"), 2, 4).mapIndexed { index, it ->
+                        val tab = jsonObject(it)
+                        tabsAround = around + (block to index)
+                        Component.Tab(
+                            label = string(tab.get("label"), 40, 1),
+                            children = array(tab.get("children"), 1, 30).map { child -> resolve(child, depth + 1) }
+                        )
+                    }
+                ).also { tabsAround = around }
+            }
             "stack" -> Component.Stack(
                 id = componentId,
                 children = children(1, 5),
@@ -545,7 +566,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
             "spacer" -> Component.Spacer(componentId, int(json.get("height"), 1, 200))
             "countdown" -> {
                 val endsAt = IsoTime.parse(string(json.get("endsAt"), 40, 1)) ?: invalid()
-                val labels = obj(json.get("labels"))
+                val labels = jsonObject(json.get("labels"))
                 val all = listOf("days", "hours", "minutes", "seconds")
                 val units = json.get("units")?.takeUnless { it.isJsonNull }?.let { list ->
                     array(list, 1, 4).map { choice(it, all, "seconds") }
@@ -608,8 +629,8 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
                 val spans = spans()
                 // Links only, such as to a privacy policy: a tap there never ticks the box.
                 if (spans?.any { span -> span.actions?.any { it !is Action.OpenUrl } == true } == true) invalid()
-                val asked = asked(json)
-                Component.Checkbox(componentId, asked.questionId, asked.label, asked.showLabel, asked.required, asked.requiredMessage, asked.style, spans)
+                val fields = questionFields(json).also { notePlace(it.questionId) }
+                Component.Checkbox(componentId, fields.questionId, fields.label, fields.showLabel, fields.required, fields.requiredMessage, fields.style, spans)
             }
             "html" -> {
                 // Only where the app allows custom HTML; elsewhere the message isn't shown at all.
@@ -625,7 +646,7 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
         }
     }
 
-    private class Asked(
+    private class QuestionFields(
         val questionId: String,
         val label: String,
         val showLabel: Boolean,
@@ -634,12 +655,29 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
         val style: TextStyle
     )
 
-    /** What every question has (format 6.8, 6.9, 6.12); each question id once in a delivery. */
-    private fun asked(json: JsonObject): Asked {
-        val questionId = id(json.get("questionId"))
-        if (!questionIds.add(questionId)) invalid()
-        return Asked(
-            questionId = questionId,
+    /**
+     * Notes a place [questionId] is asked, and answers how many there were before: none, except for
+     * choices in different tabs of one block, whose options all differ (correction 25).
+     */
+    private fun notePlace(questionId: String, options: List<Option>? = null, multiple: Boolean = false): Int {
+        val places = questions.getOrPut(questionId) { ArrayList(1) }
+        val shares = options != null && places.all { place ->
+            place.options != null && inSiblingTabs(place.tabs, tabsAround) &&
+                place.options.none { earlier -> options.any { it.value == earlier.value } }
+        }
+        if (places.isNotEmpty() && !shares) invalid()
+        places.add(QuestionPlace(options, multiple, tabsAround))
+        return places.size - 1
+    }
+
+    /** Whether two places first part ways at the tabs of one block. */
+    private fun inSiblingTabs(first: List<Pair<Int, Int>>, second: List<Pair<Int, Int>>): Boolean =
+        first.zip(second).firstOrNull { (a, b) -> a != b }?.let { (a, b) -> a.first == b.first } == true
+
+    /** What every question has (format 6.8, 6.9, 6.12). */
+    private fun questionFields(json: JsonObject): QuestionFields {
+        return QuestionFields(
+            questionId = id(json.get("questionId")),
             label = string(json.get("label"), 300, 1),
             showLabel = flag(json.get("showLabel")),
             required = flag(json.get("required")),
@@ -653,14 +691,14 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
         // Options in a fixed order: never shuffled, and no "Other".
         val ordered = displayStyle in setOf("stars", "scale", "emoji")
         val options = array(json.get("options"), 2, if (displayStyle == "dropdown") 250 else 20).map {
-            val option = obj(it)
+            val option = jsonObject(it)
             val raw = option.get("value") as? JsonPrimitive ?: invalid()
             val value: Any = when {
                 raw.isString -> string(raw, 100, 1)
                 raw.isNumber -> integer(raw, -MAX_SAFE_INTEGER, MAX_SAFE_INTEGER)
                 else -> invalid()
             }
-            val other = option.get("text")?.takeUnless { o -> o.isJsonNull }?.let { o -> obj(o) }
+            val other = option.get("text")?.takeUnless { o -> o.isJsonNull }?.let { o -> jsonObject(o) }
             Option(
                 value = value,
                 label = string(option.get("label"), 100, 1),
@@ -674,13 +712,14 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
                 }
             )
         }
-        val asked = asked(json)
+        val fields = questionFields(json)
         // At most one "Other", never among faces, stars or numbers, its words' id unused by any question.
         val others = options.mapNotNull { it.other?.questionId }
         if (others.size > 1 || (others.isNotEmpty() && ordered)) invalid()
-        others.forEach { if (!questionIds.add(it)) invalid() }
         val values = options.map { it.value }
         val multiple = flag(json.get("multiple"))
+        val before = notePlace(fields.questionId, options, multiple)
+        others.forEach { notePlace(it) }
         val minSelections = optionalInt(json.get("minSelections"), 1, 20)
         val maxSelections = optionalInt(json.get("maxSelections"), 1, 20)
         val limits = minSelections != null || maxSelections != null
@@ -698,12 +737,13 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
         ) invalid()
         return Component.ChoicePicker(
             id = componentId,
-            questionId = asked.questionId,
-            label = asked.label,
-            showLabel = asked.showLabel,
-            required = asked.required,
-            requiredMessage = asked.requiredMessage,
-            style = asked.style,
+            questionId = fields.questionId,
+            key = if (before == 0) fields.questionId else "${fields.questionId}\u0000$before",
+            label = fields.label,
+            showLabel = fields.showLabel,
+            required = fields.required,
+            requiredMessage = fields.requiredMessage,
+            style = fields.style,
             options = options,
             displayStyle = displayStyle,
             placeholder = optionalString(json.get("placeholder"), 100),
@@ -751,15 +791,15 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
             (!isNumber && (minValue != null || maxValue != null || json.has("decimalPlaces"))) ||
             (minValue ?: Double.NEGATIVE_INFINITY) > (maxValue ?: Double.POSITIVE_INFINITY)
         ) invalid()
-        val asked = asked(json)
+        val fields = questionFields(json).also { notePlace(it.questionId) }
         return Component.TextField(
             id = componentId,
-            questionId = asked.questionId,
-            label = asked.label,
-            showLabel = asked.showLabel,
-            required = asked.required,
-            requiredMessage = asked.requiredMessage,
-            style = asked.style,
+            questionId = fields.questionId,
+            label = fields.label,
+            showLabel = fields.showLabel,
+            required = fields.required,
+            requiredMessage = fields.requiredMessage,
+            style = fields.style,
             inputType = inputType,
             placeholder = optionalString(json.get("placeholder"), 100),
             lines = lines,
@@ -808,19 +848,27 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
     private fun actions(value: JsonElement?): List<Action>? {
         if (value == null || value.isJsonNull) return null
         return array(value, 1, 5).map { item ->
-            val action = obj(item)
+            val action = jsonObject(item)
             when (val type = string(action.get("type"))) {
-                "openUrl" -> Action.OpenUrl(string(action.get("url"), 2048, 1))
+                "openUrl" -> Action.OpenUrl(
+                    url = string(action.get("url"), 2048, 1),
+                    answers = action.get("answerParameters")?.takeUnless { it.isJsonNull }?.let { list ->
+                        array(list, 1, 5).map {
+                            val parameter = jsonObject(it)
+                            string(parameter.get("name"), 100, 1) to passedOn(parameter.get("questionId"))
+                        }
+                    } ?: emptyList()
+                )
                 "dismiss" -> Action.Dismiss
                 "track" -> Action.Track(
                     name = string(action.get("name"), 100, 1),
-                    properties = action.get("properties")?.takeUnless { it.isJsonNull }?.let { obj(it) }
+                    properties = action.get("properties")?.takeUnless { it.isJsonNull }?.let { jsonObject(it) }
                 )
                 "goToStep" -> {
                     val stepId = id(action.get("stepId"))
                     val branches = action.get("branches")?.takeUnless { it.isJsonNull }?.let { list ->
                         array(list, 0, 5).map {
-                            val branch = obj(it)
+                            val branch = jsonObject(it)
                             condition(branch.get("when")) to id(branch.get("stepId"))
                         }
                     } ?: emptyList()
@@ -850,16 +898,19 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
                 }
                 "performAction" -> Action.PerformAction(
                     action = string(action.get("action"), 100, 1),
-                    value = optionalString(action.get("value"), 1000)
+                    value = optionalString(action.get("value"), 1000),
+                    valueQuestionId = action.get("valueQuestionId")?.takeUnless { it.isJsonNull }?.let { passedOn(it) }
                 )
                 else -> throw Unknown(type)
             }
         }
     }
 
+    private fun passedOn(value: JsonElement?): String = id(value).also { passedOn.add(it) }
+
     /** A condition (format 10.3): one comparison, or a group of 2 to 5 of them. */
     private fun condition(value: JsonElement?, inGroup: Boolean = false): Condition {
-        val json = obj(value)
+        val json = jsonObject(value)
         for (key in listOf("all", "any")) {
             val list = json.get(key) ?: continue
             if (inGroup || json.size() != 1) invalid()

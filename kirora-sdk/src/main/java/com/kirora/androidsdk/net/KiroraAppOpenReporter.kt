@@ -127,8 +127,8 @@ internal class KiroraAppOpenReporter(
         pending = null
         // The database is opened (on first use) off the caller's thread.
         launchTracked {
-            val d = dao ?: return@launchTracked
-            purges.purgeOwner(d, subject)
+            val openDao = dao ?: return@launchTracked
+            purges.purgeOwner(openDao, subject)
         }
     }
 
@@ -170,9 +170,9 @@ internal class KiroraAppOpenReporter(
         lastOpen = at
         if (persistSpacing) preferences.setLastAppOpen(at)
         launchTracked {
-            val d = dao ?: return@launchTracked
-            if (!purges.settle(d)) return@launchTracked
-            storeLock.withLock { d.insertAndTrim(AppOpenEntity(occurredAt = at, pushAppId = pushAppId, owner = user.subject), MAX_QUEUED) }
+            val openDao = dao ?: return@launchTracked
+            if (!purges.settle(openDao)) return@launchTracked
+            storeLock.withLock { openDao.insertAndTrim(AppOpenEntity(occurredAt = at, pushAppId = pushAppId, owner = user.subject), MAX_QUEUED) }
             doFlush()
         }
     }
@@ -200,23 +200,23 @@ internal class KiroraAppOpenReporter(
     }
 
     private suspend fun doFlush() = flushMutex.withLock {
-        val d = dao ?: return@withLock
+        val openDao = dao ?: return@withLock
         val user = identity.user ?: return@withLock
         restoredHold.value
         if (!trackingAllowed() || clock() < max(nextRetryAt, holdUntil)) return@withLock
         // Kirora refused this token and nothing can replace it but identify(): waiting, not retrying.
         if (user.waitingForToken) return@withLock
         val service = apiService() ?: return@withLock
-        if (!purges.settle(d)) return@withLock
-        d.deleteOlderThan(clock() - MAX_AGE_MS)
+        if (!purges.settle(openDao)) return@withLock
+        openDao.deleteOlderThan(clock() - MAX_AGE_MS)
         val deviceId = preferences.getDeviceId()
         while (true) {
-            val batch = d.oldestFor(user.subject, BATCH)
+            val batch = openDao.oldestFor(user.subject, BATCH)
             if (batch.isEmpty()) return@withLock
             for (open in batch) {
                 if (identity.user !== user || !trackingAllowed() || destroyed) return@withLock
                 when (send(service, user, deviceId, open)) {
-                    Result.DONE, Result.DROP -> d.delete(open.id)
+                    Result.DONE, Result.DROP -> openDao.delete(open.id)
                     Result.RETRY -> return@withLock
                 }
             }

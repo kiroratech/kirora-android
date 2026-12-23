@@ -115,6 +115,19 @@ internal class OwnerDecisionsTest : KiroraTestBase() {
     }
 
     @Test
+    fun aRefusedUsersEventsAreNeverSentForTheNextUser() = runBlocking {
+        val kirora = refusedAfterRegistering()
+        kirora.track("Last")
+        kirora.logout()
+        val sentBefore = fake.batchRequests.size
+        fake.batchResponder = null
+        kirora.identify(jwt("user-b"))
+        kirora.track("Theirs")
+        kirora.flush()
+        assertEquals(listOf("Theirs"), fake.batchRequests.drop(sentBefore).flatMap { it.events }.map { it.name })
+    }
+
+    @Test
     fun aRefusedUsersSignOutDetachesByTheSecretAtOnce() = runBlocking {
         val kirora = refusedAfterRegistering()
         kirora.logout()

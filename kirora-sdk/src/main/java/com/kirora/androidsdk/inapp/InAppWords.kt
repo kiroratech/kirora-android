@@ -29,28 +29,31 @@ internal class InAppWords private constructor() {
     val inboxEmptyText = "Messages you receive will appear here."
     val inboxLoading = "Loading messages"
     val inboxOffline = "You’re offline. These are your saved messages."
-    val inboxFailedTitle = "Couldn’t load messages"
-    val inboxFailedText = "Check your connection and try again."
+    val inboxLoadFailedTitle = "Couldn’t load messages"
+    val inboxLoadFailedText = "Check your connection and try again."
     val tryAgain = "Try again"
     val refresh = "Refresh"
     val backToApp = "Back to the app"
     val cancel = "Cancel"
     val closeOptions = "Close options"
-    val readAll = "Mark all as read"
-    val moreOptions = "More options"
-    val couldNotUpdate = "Couldn’t save that change. Try again."
-    val markRead = "Mark as read"
-    val markUnread = "Mark as unread"
+    val markAllAsRead = "Mark all as read"
+    val changeFailed = "Couldn’t save that change. Try again."
+    val markAsRead = "Mark as read"
+    val markAsUnread = "Mark as unread"
     val delete = "Delete"
     val unread = "Unread"
     val messageWindow = "Message"
 
     fun chooseAtLeast(count: Int) = "Choose at least $count options"
     fun atLeastCharacters(count: Int) = "Enter at least $count ${if (count == 1) "character" else "characters"}"
-    fun stepOf(step: Int, of: Int) = "$step of $of"
+    /** Where someone is in a message of several steps; only the numbers in a [language] there are no words for yet. */
+    fun stepOf(step: Int, count: Int, language: String): String {
+        val english = language.lowercase().let { it == "en" || it.startsWith("en-") }
+        return if (english) "Step $step of $count" else "$step / $count"
+    }
     fun stars(count: Int) = if (count == 1) "1 star" else "$count stars"
     fun unreadCount(count: Int) = "$count unread"
-    fun optionsFor(title: String) = "Options for $title"
+    fun messageOptions(title: String) = "Options for $title"
 
     companion object {
         private val ENGLISH = InAppWords()

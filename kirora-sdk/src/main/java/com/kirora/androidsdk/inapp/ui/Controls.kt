@@ -97,7 +97,6 @@ private fun QuestionLabel(question: Component.Question) {
     val palette = LocalPalette.current
     val display = LocalDisplay.current
     val style = composeText(question.style, 16, FontWeight.SemiBold, 1.375f, palette.text, palette.theme.fontFamily)
-    val under = LocalUnderClose.current
     // The required mark in the error colour, as the web draws it.
     val words = androidx.compose.ui.text.buildAnnotatedString {
         append(question.label)
@@ -110,7 +109,7 @@ private fun QuestionLabel(question: Component.Question) {
     BasicText(
         words,
         style = style,
-        modifier = (if (under?.first === question) under.clear else Modifier)
+        modifier = (LocalKeepClear.current?.label(question) ?: Modifier)
             .padding(bottom = 6.dp)
             .clearAndSetSemantics {
                 contentDescription = if (question.required) "${question.label}, ${display.words.required}" else question.label
@@ -123,9 +122,9 @@ private fun QuestionLabel(question: Component.Question) {
  * design's 16 alert icon, 6 from the words, or for a checkbox, under its words without one.
  */
 @Composable
-private fun Problem(questionId: String, checkbox: Boolean = false) {
+private fun Problem(key: String, checkbox: Boolean = false) {
     val display = LocalDisplay.current
-    val message = display.problems[questionId] ?: return
+    val message = display.problems[key] ?: return
     val palette = LocalPalette.current
     val style = composeText(com.kirora.androidsdk.inapp.TextStyle(null, null, null, null, null, null, false, false), 14, FontWeight.Normal, 20f / 14f, palette.error, palette.theme.fontFamily)
     Row(
@@ -149,18 +148,18 @@ private fun Problem(questionId: String, checkbox: Boolean = false) {
 }
 
 /**
- * For the control of [questionId]: brings it into view, with the focus, when its problem is the
+ * For the control of the question kept under [key]: brings it into view, with the focus, when its problem is the
  * first in the way (format 10.2). Options and tick boxes take no focus from a touch, so scrolling
  * to them is a step of its own.
  */
 @Composable
-private fun problemTarget(questionId: String): Modifier {
+private fun problemTarget(key: String): Modifier {
     val display = LocalDisplay.current
     val focus = remember { FocusRequester() }
     val view = remember { BringIntoViewRequester() }
     val shown = display.problemsShown
     LaunchedEffect(shown) {
-        if (shown == 0 || display.firstProblem != questionId || questionId !in display.problems) return@LaunchedEffect
+        if (shown == 0 || display.firstProblem != key || key !in display.problems) return@LaunchedEffect
         runCatching { focus.requestFocus() }
         view.bringIntoView()
     }
@@ -173,10 +172,10 @@ private fun problemTarget(questionId: String): Modifier {
 @Composable
 internal fun ChoicePicker(picker: Component.ChoicePicker, modifier: Modifier) {
     val display = LocalDisplay.current
-    val target = problemTarget(picker.questionId)
+    val target = problemTarget(picker.key)
     val options = display.optionsOf(picker)
     @Suppress("UNCHECKED_CAST")
-    val selected = (display.entry(picker.questionId) as? List<Any>) ?: emptyList()
+    val selected = (display.entry(picker.key) as? List<Any>) ?: emptyList()
     val full = picker.multiple && selected.size >= picker.maxSelections
 
     fun choose(option: Option) {
@@ -185,11 +184,11 @@ internal fun ChoicePicker(picker: Component.ChoicePicker, modifier: Modifier) {
             // Activating the selected option leaves it selected (format 6.8).
             else -> listOf(option.value)
         }
-        display.choose(picker.questionId, next, submit = picker.submitsOn(option))
+        display.choose(picker.key, next, submit = picker.submitsOn(option))
     }
 
-    val invalid = display.problems.containsKey(picker.questionId)
-    Column(modifier.then(target).semantics { if (invalid) error(display.problems[picker.questionId].orEmpty()) }) {
+    val invalid = display.problems.containsKey(picker.key)
+    Column(modifier.then(target).semantics { if (invalid) error(display.problems[picker.key].orEmpty()) }) {
         QuestionLabel(picker)
         when (picker.displayStyle) {
             "chips" -> FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -220,7 +219,7 @@ internal fun ChoicePicker(picker: Component.ChoicePicker, modifier: Modifier) {
                 onDone = if (picker.submitOnChoose) display::submitNow else null
             )
         }
-        Problem(picker.questionId)
+        Problem(picker.key)
     }
 }
 
@@ -381,7 +380,7 @@ private fun Scale(picker: Component.ChoicePicker, chosen: Any?, choose: (Option)
             val widest = picker.options.maxOf { measurer.measure(it.label, plain, softWrap = false).size.width }
             with(density) { ((maxWidth / rows.columns - 4.dp).toPx() / widest.coerceAtLeast(1)).coerceAtMost(1f) }
         }
-        val style = if (shrink < 1f) plain.copy(fontSize = plain.fontSize * shrink) else plain
+        val style = if (shrink < 1f) plain.copy(fontSize = with(density) { (plain.fontSize.toPx() * shrink).toSp() }) else plain
         Column {
             Column(verticalArrangement = Arrangement.spacedBy(gap)) {
                 picker.options.chunked(rows.columns).forEach { row ->
@@ -440,7 +439,8 @@ internal data class ScaleRows(val columns: Int, val joined: Boolean)
 internal fun scaleRows(count: Int, width: Float): ScaleRows {
     val apart = ((width + SCALE_GAP) / (32 + SCALE_GAP)).toInt().coerceAtLeast(1)
     if (count <= apart) return ScaleRows(maxOf(1, count), joined = false)
-    if (width / count >= 24) return ScaleRows(count, joined = true)
+    // A 360-wide phone gives 0 to 10 exactly 24 each, before rounding to pixels.
+    if (width / count >= 23.9f) return ScaleRows(count, joined = true)
     val rows = (count + apart - 1) / apart
     return ScaleRows((count + rows - 1) / rows, joined = false)
 }
@@ -508,14 +508,14 @@ private fun Dropdown(picker: Component.ChoicePicker, chosen: Any?) {
         ChoiceDialog(picker, option, style, onDismiss = { open = false }) { chosenOption ->
             open = false
             // The placeholder, offered first when the question isn't required, empties the answer.
-            display.choose(picker.questionId, listOfNotNull(chosenOption?.value), submit = chosenOption != null && picker.submitsOn(chosenOption))
+            display.choose(picker.key, listOfNotNull(chosenOption?.value), submit = chosenOption != null && picker.submitsOn(chosenOption))
         }
     }
     Box(
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .border(1.dp, if (display.problems.containsKey(picker.questionId)) palette.error else palette.text.copy(alpha = 0.5f), shape)
+            .border(1.dp, if (display.problems.containsKey(picker.key)) palette.error else palette.text.copy(alpha = 0.5f), shape)
             .semantics {
                 role = Role.DropdownList
                 contentDescription = picker.label

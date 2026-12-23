@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -121,7 +122,7 @@ private fun ColumnScope.ChildOfColumn(child: Component, slot: Slot) {
         else -> modifier.align(horizontal(slot.align))
     }
     modifier = when (val height = size.height) {
-        is Size.Units -> modifier.height(height.value.dp)
+        is Size.Units -> modifier.fixedHeight(child, height)
         is Size.Fill -> if (slot.fixedHeight) modifier.weight(1f) else modifier
         is Size.Fit -> modifier
     }
@@ -155,7 +156,7 @@ private fun RowScope.ChildOfRow(child: Component, slot: Slot, first: Boolean, la
     }
     val container = child is Component.Container || child is Component.Stack
     modifier = when {
-        size.height is Size.Units -> modifier.height((size.height as Size.Units).value.dp)
+        size.height is Size.Units -> modifier.fixedHeight(child, size.height)
         size.height is Size.Fill && slot.fixedHeight -> modifier.fillMaxHeight()
         slot.align == "stretch" && container -> modifier.fillMaxHeight()
         else -> modifier
@@ -164,6 +165,10 @@ private fun RowScope.ChildOfRow(child: Component, slot: Slot, first: Boolean, la
     if (child.isPlainLink) modifier = modifier.outset(start = first, end = last)
     Draw(child, modifier, Slot(inRow = true, align = slot.align, fixedHeight = size.height is Size.Units))
 }
+
+/** As high as [child] asks, or for a row of buttons, at least: stacked, they need more. */
+private fun Modifier.fixedHeight(child: Component, height: Size.Units): Modifier =
+    if (child.isButtonRow) heightIn(min = height.value.dp) else height(height.value.dp)
 
 private fun horizontal(align: String): Alignment.Horizontal = when (align) {
     "center" -> Alignment.CenterHorizontally
@@ -193,8 +198,7 @@ private fun lacksIntrinsics(component: Component): Boolean =
  */
 @Composable
 internal fun Draw(component: Component, place: Modifier = Modifier, slot: Slot = Slot.ROOT, boxOnFrame: Boolean = false, footDown: Boolean = false) {
-    val under = LocalUnderClose.current
-    val modifier = if (under != null && component === under.first && !under.labelOnly) place.then(under.clear) else place
+    val modifier = LocalKeepClear.current?.place(component)?.let { place.then(it) } ?: place
     when (component) {
         is Component.Container -> Container(component, modifier, slot, boxOnFrame, footDown)
         is Component.Stack -> Stack(component, modifier, boxOnFrame)
@@ -234,11 +238,12 @@ private fun Container(container: Component.Container, modifier: Modifier, slot: 
             .defaultMinSize(TOUCH, TOUCH)
     }
     outer = outer.padding(container.padding)
+    LocalKeepClear.current?.inside(container)?.let { outer = outer.then(it) }
     val fixed = container.height is Size.Units || (container.height is Size.Fill && slot.fixedHeight)
-    val childSlot = Slot(inRow = container.row, align = container.align, fixedHeight = fixed)
-    if (container.row && container.holdsOnlyButtons && !container.scrollable) {
+    val childSlot = Slot(inRow = container.isRow, align = container.align, fixedHeight = fixed)
+    if (container.isButtonRow) {
         ButtonRow(container, outer)
-    } else if (container.row) {
+    } else if (container.isRow) {
         val last = container.children.lastIndex
         val reserve = buttonRowReserve(container)
         // A stretched row is as tall as its tallest child (format 7.4). Stretch only extends rows
@@ -370,6 +375,7 @@ private fun verticalArrangement(justify: String, gap: Int): Arrangement.Vertical
 @Composable
 private fun Stack(stack: Component.Stack, modifier: Modifier, boxOnFrame: Boolean) {
     val palette = LocalPalette.current
+    val clear = LocalKeepClear.current
     val outer = (if (boxOnFrame) modifier else modifier.box(palette, stack.borderRadius, stack.backgroundColor, stack.gradient, stack.borderColor, stack.effects))
         .padding(stack.padding)
     val alignment = when (stack.align) {
@@ -386,8 +392,8 @@ private fun Stack(stack: Component.Stack, modifier: Modifier, boxOnFrame: Boolea
     Layout(
         // Each in a box of its own, which stays when a countdown that ended draws nothing.
         content = {
-            stack.children.forEach { child ->
-                Box(propagateMinConstraints = true) { Draw(child, Modifier, Slot(inRow = false, align = "stretch", fixedHeight = false)) }
+            stack.children.forEachIndexed { index, child ->
+                Box(clear?.aside(child) ?: Modifier, propagateMinConstraints = true) { Draw(child, if (index > 0) widthInStack(child) else Modifier, Slot(inRow = false, align = "stretch", fixedHeight = false)) }
             }
         },
         modifier = outer
@@ -408,6 +414,15 @@ private fun Stack(stack: Component.Stack, modifier: Modifier, boxOnFrame: Boolea
             }
         }
     }
+}
+
+/** Over a stack's first child, a row or column is as wide as what it holds, unless it asks for a width. */
+private fun widthInStack(child: Component): Modifier = when {
+    child !is Component.Container -> Modifier
+    child.asksToFill -> Modifier.fillMaxWidth()
+    child.width is Size.Units -> Modifier.width(child.width.value.dp)
+    lacksIntrinsics(child) -> Modifier
+    else -> Modifier.width(IntrinsicSize.Max)
 }
 
 /** [text]'s style: its variant's size and weight, in the theme's heading or muted colour (clause 8.2). */
@@ -432,13 +447,14 @@ private fun Text(text: Component.Text, modifier: Modifier) {
     val style = textStyleOf(text)
     val content: AnnotatedString = text.spans?.let { spans(it, text.id, text.style.uppercase, palette, display) }
         ?: AnnotatedString(text.style.transform(text.text.orEmpty()))
+    val focus = LocalStepFocus.current?.takeIf { text === it.heading }?.target ?: Modifier
     BasicText(
         text = content,
         style = style,
         maxLines = text.maxLines ?: Int.MAX_VALUE,
         overflow = if (text.maxLines != null) TextOverflow.Ellipsis else TextOverflow.Clip,
         modifier = modifier
-            .then(if (text === LocalStepFocus.current?.heading) LocalStepFocus.current!!.target else Modifier)
+            .then(focus)
             .semantics { if (variant.heading) heading() }
     )
 }
@@ -617,7 +633,8 @@ private fun MessageButton(button: Component.Button, modifier: Modifier, oneLine:
     val style = composeText(button.style, palette.baseSize, FontWeight.SemiBold, 22f / 16f, content, palette.theme.fontFamily)
         .copy(textAlign = TextAlign.Center, fontSize = (button.style.fontSize ?: palette.baseSize).sp)
     val padding = button.padding
-    val words = if (display.copied == button.id) display.words.copied else button.style.transform(button.text)
+    val hasCopied = button.id != null && display.copied == button.id
+    val words = if (hasCopied) display.words.copied else button.style.transform(button.text)
     val shape = shape(radius)
     var outer = modifier
     val depth = shadowOf(button.effects.shadow)
@@ -633,7 +650,10 @@ private fun MessageButton(button: Component.Button, modifier: Modifier, oneLine:
     outer = if (padding != null) outer.padding(padding) else outer.padding(horizontal = BUTTON_SIDE, vertical = 12.dp)
     Box(outer, contentAlignment = Alignment.Center) {
         // A fit button in a row keeps its label on one line, ending in "…" past the row's width.
-        if (oneLine) BasicText(words, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
+        if (hasCopied) {
+            // The button keeps its label's width, so a longer "Copied" reaches into its side padding.
+            BasicText(words, Modifier.wrapContentWidth(unbounded = true), style = style, maxLines = 1, softWrap = false)
+        } else if (oneLine) BasicText(words, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
         else BasicText(words, style = style)
     }
 }

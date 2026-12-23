@@ -3,30 +3,30 @@ package com.kirora.androidsdk.inapp
 import kotlin.random.Random
 
 /**
- * The wait before trying again: from [first], doubling after each failure up to [most], with
+ * The wait before trying again: from [shortest], doubling after each failure up to [longest], with
  * jitter so many devices don't retry in step. The jitter only adds: a wait is never shorter than
  * its step (format 14.4 asks for at least 5 seconds for Confirm), nor than Kirora asked
- * (`Retry-After`). Nor longer than [most], unless Kirora asks for longer. As the web SDK's.
+ * (`Retry-After`). Nor longer than [longest], unless Kirora asks for longer. As the web SDK's.
  */
 internal class Backoff(
-    private val first: Long,
-    private val most: Long,
+    private val shortest: Long,
+    private val longest: Long,
     private val random: () -> Double = { Random.nextDouble() }
 ) {
-    private var next = first
+    private var next = shortest
 
     /** A failure: the wait before the next try, at least [atLeast]. */
     @Synchronized
     fun failed(atLeast: Long = 0L): Long {
-        val jittered = minOf((next * (1 + random() / 2)).toLong(), most)
-        next = minOf(next * 2, most)
+        val jittered = minOf((next * (1 + random() / 2)).toLong(), longest)
+        next = minOf(next * 2, longest)
         return maxOf(jittered, atLeast)
     }
 
-    /** A success: the next failure waits [first] again. */
+    /** A success: the next failure waits [shortest] again. */
     @Synchronized
     fun succeeded() {
-        next = first
+        next = shortest
     }
 
     companion object {

@@ -159,10 +159,6 @@ internal class Identity(
     @Volatile
     private var applying: Applying? = null
 
-    /** Changes with every [signIn] and [end]. */
-    val generation: Int
-        get() = calls.get()
-
     val canRefresh: Boolean
         get() = fetchUserToken != null
 
@@ -253,6 +249,26 @@ internal class Identity(
     /** Waits for the latest sign-in, whatever its outcome. */
     suspend fun settled() {
         signingIn?.await()
+    }
+
+    /**
+     * Who a call made now is for: the user signed in, or the one signing in, once they are. Null with
+     * neither, or when another sign-in or a sign-out came before that one ended. Settled now;
+     * what it answers waits for the sign-in.
+     */
+    @Synchronized
+    fun userForThisCall(): suspend () -> SignedInUser? {
+        val call = calls.get()
+        val underWay = signingIn?.takeUnless { it.isCompleted }
+        val now = user
+        return {
+            if (underWay == null) {
+                now
+            } else {
+                underWay.await()
+                synchronized(this) { user.takeIf { call == calls.get() } }
+            }
+        }
     }
 
     /** A sign-in under way (waiting for its token, or finishing), which [end] would abandon. */

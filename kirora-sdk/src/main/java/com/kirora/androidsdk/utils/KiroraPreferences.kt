@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import androidx.annotation.VisibleForTesting
 import com.kirora.androidsdk.push.PushDisplayConfig
 import com.kirora.androidsdk.push.PushTarget
 import org.json.JSONArray
@@ -66,12 +67,12 @@ internal data class PendingDetach(
     }
 
     companion object {
-        fun fromJson(o: JSONObject): PendingDetach? = try {
+        fun fromJson(json: JSONObject): PendingDetach? = try {
             PendingDetach(
-                installationId = o.getString("installationId"),
-                lastSeenAt = o.optNullableString("lastSeenAt"),
-                secret = o.getString("secret"),
-                giveUpAt = o.getLong("giveUpAt")
+                installationId = json.getString("installationId"),
+                lastSeenAt = json.optNullableString("lastSeenAt"),
+                secret = json.getString("secret"),
+                giveUpAt = json.getLong("giveUpAt")
             )
         } catch (_: Exception) {
             null
@@ -105,15 +106,15 @@ internal data class PushRegistration(
     companion object {
         fun fromJson(text: String?): PushRegistration? = try {
             text?.let {
-                val o = JSONObject(it)
+                val json = JSONObject(it)
                 PushRegistration(
-                    userSubject = o.getString("userSubject"),
-                    pushAppId = o.getString("pushAppId"),
-                    target = if (o.isNull("target")) null else o.getString("target"),
-                    permission = o.getString("permission"),
-                    details = o.getString("details"),
-                    at = o.getLong("at"),
-                    lastSeenAt = o.optNullableString("lastSeenAt")
+                    userSubject = json.getString("userSubject"),
+                    pushAppId = json.getString("pushAppId"),
+                    target = if (json.isNull("target")) null else json.getString("target"),
+                    permission = json.getString("permission"),
+                    details = json.getString("details"),
+                    at = json.getLong("at"),
+                    lastSeenAt = json.optNullableString("lastSeenAt")
                 )
             }
         } catch (_: Exception) {
@@ -489,6 +490,7 @@ internal class GlobalPreferences(context: Context) {
         private var checked = false
 
         /** As in a new process: the restore check runs again. */
+        @VisibleForTesting
         internal fun resetForTesting() {
             checked = false
         }

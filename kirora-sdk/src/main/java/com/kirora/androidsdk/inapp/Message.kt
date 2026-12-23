@@ -63,7 +63,8 @@ internal class TextStyle(
 
 /** Format 9, with the actions Kirora added (correction 16). */
 internal sealed class Action {
-    class OpenUrl(val url: String) : Action()
+    /** [answers]: query parameters the link gets, each a name and the question whose answer it carries (correction 25). */
+    class OpenUrl(val url: String, val answers: List<Pair<String, String>> = emptyList()) : Action()
     class GoToStep(val stepId: String, val branches: List<Pair<Condition, String>>) : Action()
     object Submit : Action()
     class Track(val name: String, val properties: JsonObject?) : Action()
@@ -74,11 +75,12 @@ internal sealed class Action {
     object SetAttribute : Action()
     object RequestReview : Action()
     class CopyText(val text: String) : Action()
-    class Snooze(val ms: Long) : Action()
+    class Snooze(val durationMs: Long) : Action()
     /** Kirora reads which message from its own copy (correction 16). */
     object ShowMessage : Action()
     object Complete : Action()
-    class PerformAction(val action: String, val value: String?) : Action()
+    /** [valueQuestionId]: the question whose answer is the value; without one, [value] is (correction 25). */
+    class PerformAction(val action: String, val value: String?, val valueQuestionId: String? = null) : Action()
 }
 
 /** Format 10.3. */
@@ -115,7 +117,7 @@ internal sealed class Component {
     class Container(
         override val id: String?,
         /** A row (true) or a column. */
-        val row: Boolean,
+        val isRow: Boolean,
         val children: List<Component>,
         val gap: Int,
         /** start, center, end or stretch. */
@@ -133,7 +135,9 @@ internal sealed class Component {
         val actions: List<Action>?,
         val label: String?,
         /** A row whose children keep their widths and scroll sideways (format 6.16). */
-        val scrollable: Boolean = false
+        val scrollable: Boolean = false,
+        /** Its `width` says `fill`, rather than being left out. */
+        val asksToFill: Boolean = false
     ) : Component()
 
     /** A bar filled to [value] out of [max] (format 6.17); a value above [max] draws full. */
@@ -241,6 +245,8 @@ internal sealed class Component {
     /** What every question has (format 6.8, 6.9, 6.12). */
     sealed class Question : Component() {
         abstract val questionId: String
+        /** What its entry is kept under: its own, even where pickers in different tabs ask one question (correction 25). */
+        open val key: String get() = questionId
         abstract val label: String
         abstract val showLabel: Boolean
         abstract val required: Boolean
@@ -251,6 +257,7 @@ internal sealed class Component {
     class ChoicePicker(
         override val id: String?,
         override val questionId: String,
+        override val key: String,
         override val label: String,
         override val showLabel: Boolean,
         override val required: Boolean,
@@ -347,7 +354,9 @@ internal class Step(
     /** A tour's step, beside its own element (correction 17). */
     val target: StepTarget?,
     /** The screens it shows on (correction 17). */
-    val screens: List<PageRule>?
+    val screens: List<PageRule>?,
+    /** Closes by itself this long after it shows, in place of the display's own time (correction 25). */
+    val autoDismissMs: Long?
 )
 
 /** A page rule (format 4.4); [regex] when its `match` is `regex`. */

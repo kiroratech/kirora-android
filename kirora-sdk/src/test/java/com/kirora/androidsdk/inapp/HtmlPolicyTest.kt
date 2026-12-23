@@ -16,7 +16,8 @@ internal class HtmlPolicyTest {
             "<html><head><title>T</title></head><body></body></html>"
         )) {
             val sandboxed = sandboxed(document)
-            assertTrue(sandboxed, sandboxed.startsWith(policy))
+            // After the doctype it lacks, and before anything of its own.
+            assertTrue(sandboxed, sandboxed.startsWith("<!doctype html>$policy"))
             assertTrue(sandboxed.endsWith(document))
         }
     }

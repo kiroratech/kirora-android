@@ -1,9 +1,12 @@
 package com.kirora.androidsdk
 
+import com.kirora.androidsdk.model.KiroraError
 import com.kirora.androidsdk.model.KiroraOptions
 import com.kirora.androidsdk.model.KiroraPushOptions
 import com.kirora.androidsdk.net.FakeKiroraApiService
 import com.kirora.androidsdk.push.KiroraPushTracker
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -110,5 +113,38 @@ internal class ConsentConformanceTest : KiroraTestBase() {
         assertFalse(kirora.trackingConsent)
         assertTrue(fake.pushConsentRequests.single().granted)
         assertTrue(kirora.pushConsent)
+    }
+
+    @Test
+    fun marketingConsentStaysWithTheUserWhoGaveItWhenAnotherSignsInRightAfter() = runBlocking {
+        val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, push = KiroraPushOptions()))
+        kirora.identify(token)
+        val answers = CopyOnWriteArrayList<KiroraError?>()
+        // The second waits for the first.
+        kirora.setPushConsentAsync(true) { answers.add(it) }
+        kirora.setPushConsentAsync(false) { answers.add(it) }
+        kirora.logoutAsync()
+        kirora.identifyAsync(jwt("user-b"))
+        waitUntil(message = "both answered") { answers.size == 2 }
+        assertEquals(listOf(null, null), answers)
+        assertEquals(listOf(true, false), fake.pushConsentRequests.map { it.granted })
+        assertEquals(listOf("Bearer $token", "Bearer $token"), fake.pushConsentAuthorizations)
+    }
+
+    @Test
+    fun marketingConsentOfASignInThatWasAbandonedIsNotTheNextUsers() = runBlocking {
+        val tokenOfA = CompletableDeferred<String?>()
+        val kirora = start(
+            KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, push = KiroraPushOptions(), fetchUserToken = { tokenOfA.await() })
+        )
+        val answers = CopyOnWriteArrayList<KiroraError?>()
+        kirora.identifyAsync()
+        kirora.setPushConsentAsync(false) { answers.add(it) }
+        kirora.logoutAsync()
+        kirora.identify(jwt("user-b"))
+        tokenOfA.complete(token)
+        waitUntil(message = "answered") { answers.size == 1 }
+        assertNotNull("it wasn't recorded", answers.single())
+        assertTrue(fake.pushConsentRequests.isEmpty())
     }
 }

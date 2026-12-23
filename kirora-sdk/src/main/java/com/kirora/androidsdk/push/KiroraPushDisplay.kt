@@ -299,9 +299,9 @@ internal object KiroraPushDisplay {
 
     private fun accentColor(context: Context, config: PushDisplayConfig): Int? {
         config.accentColor?.let { return it }
-        val res = metaDataInt(context, META_COLOR) ?: metaDataInt(context, FCM_META_COLOR) ?: return null
+        val colorRes = metaDataInt(context, META_COLOR) ?: metaDataInt(context, FCM_META_COLOR) ?: return null
         return try {
-            androidx.core.content.ContextCompat.getColor(context, res)
+            androidx.core.content.ContextCompat.getColor(context, colorRes)
         } catch (_: Exception) {
             null
         }

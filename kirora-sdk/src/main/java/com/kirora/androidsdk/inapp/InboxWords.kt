@@ -13,21 +13,21 @@ internal class InboxWords(labels: JsonObject?, val sdk: InAppWords, languages: L
     val title = label(labels, "title", languages) ?: sdk.inbox
     val emptyTitle = label(labels, "emptyTitle", languages) ?: sdk.inboxEmptyTitle
     val emptyText = label(labels, "emptyText", languages) ?: sdk.inboxEmptyText
-    val markAllAsRead = label(labels, "markAllAsRead", languages) ?: sdk.readAll
-    val markAsRead = label(labels, "markAsRead", languages) ?: sdk.markRead
-    val markAsUnread = label(labels, "markAsUnread", languages) ?: sdk.markUnread
+    val markAllAsRead = label(labels, "markAllAsRead", languages) ?: sdk.markAllAsRead
+    val markAsRead = label(labels, "markAsRead", languages) ?: sdk.markAsRead
+    val markAsUnread = label(labels, "markAsUnread", languages) ?: sdk.markAsUnread
     val delete = label(labels, "delete", languages) ?: sdk.delete
     val close = label(labels, "close", languages) ?: sdk.close
     val loading = label(labels, "loading", languages) ?: sdk.inboxLoading
-    val loadFailedTitle = label(labels, "loadFailedTitle", languages) ?: sdk.inboxFailedTitle
-    val loadFailedText = label(labels, "loadFailedText", languages) ?: sdk.inboxFailedText
+    val loadFailedTitle = label(labels, "loadFailedTitle", languages) ?: sdk.inboxLoadFailedTitle
+    val loadFailedText = label(labels, "loadFailedText", languages) ?: sdk.inboxLoadFailedText
     val tryAgain = label(labels, "tryAgain", languages) ?: sdk.tryAgain
     val offline = label(labels, "offline", languages) ?: sdk.inboxOffline
     val refresh = label(labels, "refresh", languages) ?: sdk.refresh
     val cancel = label(labels, "cancel", languages) ?: sdk.cancel
     val closeOptions = label(labels, "closeOptions", languages) ?: sdk.closeOptions
     val backToApp = label(labels, "backToApp", languages) ?: sdk.backToApp
-    val changeFailed = label(labels, "changeFailed", languages) ?: sdk.couldNotUpdate
+    val changeFailed = label(labels, "changeFailed", languages) ?: sdk.changeFailed
     private val unreadCount = label(labels, "unreadCount", languages)
     private val unreadMessage = label(labels, "unreadMessage", languages)
 
@@ -40,7 +40,7 @@ internal class InboxWords(labels: JsonObject?, val sdk: InAppWords, languages: L
     fun unreadCount(count: Int): String = unreadCount?.replace("{count}", count.toString()) ?: sdk.unreadCount(count)
     /** What TalkBack hears before an unread message's title, with it. */
     fun unreadMessage(title: String): String = unreadMessage?.replace("{title}", title) ?: "${sdk.unread}: $title"
-    fun messageOptions(title: String): String = messageOptions?.replace("{title}", title) ?: sdk.optionsFor(title)
+    fun messageOptions(title: String): String = messageOptions?.replace("{title}", title) ?: sdk.messageOptions(title)
 
     private companion object {
         fun deviceLanguages(): List<String> = LocaleList.getDefault().let { list -> List(list.size()) { list[it].toLanguageTag() } }

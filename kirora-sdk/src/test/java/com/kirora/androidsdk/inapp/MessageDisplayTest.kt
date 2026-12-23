@@ -1,5 +1,6 @@
 package com.kirora.androidsdk.inapp
 
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.kirora.androidsdk.model.KiroraInAppAction
@@ -12,9 +13,13 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.annotation.Config
 
 /** The display's rules, without drawing: actions (format 9), questions (10), reports (15.2), closing (14.6). */
 @OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(AndroidJUnit4::class)
+@Config(sdk = [34])
 internal class MessageDisplayTest {
 
     private class Hooks(private val now: () -> Long) : DisplayHooks {
@@ -41,14 +46,27 @@ internal class MessageDisplayTest {
         override fun track(name: String, properties: JsonObject?) = Unit
         override fun copyText(text: String) = Unit
         override fun requestReview() = Unit
-        override suspend fun requestPush(marketingConsent: Boolean) = Unit
+        /** Ends the push prompt; null when it ends at once. */
+        var prompt: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        override suspend fun requestPush(marketingConsent: Boolean) {
+            prompt?.await()
+        }
+        var stepsReached = 0
+        override fun stepReached() {
+            stepsReached++
+        }
         override fun runAction(action: KiroraInAppAction): Boolean {
             actions.add(action)
             return handlesActions
         }
-        override fun fits(stepId: String) = true
-        override fun elementPresent(stepId: String) = true
-        override val displayedBefore = false
+        /** Steps for another screen than the one open. */
+        val elsewhere = HashSet<String>()
+        override fun fits(stepId: String) = stepId !in elsewhere
+        /** Set, a step's element isn't on screen: this says whether it comes. */
+        var element: kotlinx.coroutines.CompletableDeferred<Boolean>? = null
+        override fun elementPresent(stepId: String) = element == null
+        override suspend fun awaitElement(stepId: String) = element!!.await()
+        override var displayedBefore = false
         override fun noteDisplayed() = Unit
         override fun kiroraNow() = now()
         override fun announce(text: String) = Unit
@@ -102,7 +120,7 @@ internal class MessageDisplayTest {
         display.activate("secure", (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().first().actions)
         assertEquals(listOf("exampleapp://security"), hooks.links)
         // A click, not a dismiss: dismissed is only for dismiss on its own (format 15.2).
-        assertEquals(listOf("stepViewed", "displayed", "clicked"), hooks.types)
+        assertEquals(listOf("displayed", "stepViewed", "clicked"), hooks.types)
         assertEquals("secure", hooks.report("clicked").get("componentId").asString)
         assertTrue(hooks.outcome!!.closed)
         assertTrue(display.isGone)
@@ -120,7 +138,7 @@ internal class MessageDisplayTest {
     fun theCloseControlDismissesAndCountsTheDisplay() {
         val display = display(signIn)
         display.close()
-        assertEquals(listOf("stepViewed", "displayed", "dismissed"), hooks.types)
+        assertEquals(listOf("displayed", "stepViewed", "dismissed"), hooks.types)
         assertTrue(hooks.outcome!!.closed)
     }
 
@@ -357,6 +375,268 @@ internal class MessageDisplayTest {
         assertTrue("${hooks.types}", hooks.types.indexOf("completed") < hooks.types.indexOf("dismissed"))
     }
 
+    private val tour = """
+        [ { "id": "a", "root": { "type": "column", "children": [
+            { "type": "button", "id": "next", "text": "Next", "actions": [ { "type": "goToStep", "stepId": "b" } ] } ] } },
+          { "id": "b", "target": { "elementId": "two" }, "root": { "type": "column", "children": [ { "type": "text", "text": "Here" } ] } } ]
+    """
+
+    /** On the first step of a tour, with Next pressed while the second step's element is off screen. */
+    private fun waitingTour(element: kotlinx.coroutines.CompletableDeferred<Boolean>): MessageDisplay {
+        val display = display(tour, """{ "mode": "tooltip", "elementId": "one" }""")
+        display.inView(true)
+        scope.advanceTimeBy(2_000)
+        hooks.element = element
+        val next = (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().single()
+        display.activate("next", next.actions)
+        // Ignored while it waits.
+        display.activate("next", next.actions)
+        scope.runCurrent()
+        assertEquals("the step before stays up", "a", display.stepId)
+        assertNull(hooks.outcome)
+        assertEquals("${hooks.types}", 1, hooks.types.count { it == "clicked" })
+        return display
+    }
+
+    @Test
+    fun backAndATapOutsideCloseATourThatWaitsForItsNextStepsElement() {
+        for (closeIt in listOf<(MessageDisplay) -> Unit>({ it.back() }, { it.close(outside = true) })) {
+            val element = kotlinx.coroutines.CompletableDeferred<Boolean>()
+            val display = waitingTour(element)
+            closeIt(display)
+            assertTrue(display.isGone)
+            assertEquals("dismissed", hooks.types.last())
+            element.complete(true)
+            scope.runCurrent()
+            assertEquals("a", display.stepId)
+            hooks.reports.clear()
+            hooks.outcome = null
+        }
+    }
+
+    @Test
+    fun anAnswerLeftWithBackIsNotPassedOnWhileTheStepBeforeIsAwaited() {
+        for (elsewhere in listOf(false, true)) {
+            hooks.element = null
+            hooks.links.clear()
+            val display = display("""[ { "id": "a", "root": { "type": "text", "text": "One" } }, { "id": "b", "root": { "type": "column", "children": [
+                { "type": "choicePicker", "questionId": "plan", "label": "Plan", "options": [ { "value": "pro", "label": "Pro" }, { "value": "plus", "label": "Plus" } ] } ] } } ]""",
+                """{ "mode": "tooltip", "elementId": "one" }""")
+            display.activate("next", listOf(Action.GoToStep("b", emptyList())))
+            scope.advanceTimeBy(2_000)
+            assertEquals("b", display.stepId)
+            display.enter("plan", listOf("pro"))
+            if (elsewhere) hooks.element = kotlinx.coroutines.CompletableDeferred()
+            display.activate("go", listOf(Action.Back, Action.OpenUrl("https://acme.test", listOf("plan" to "plan"))))
+            scope.runCurrent()
+            assertEquals("elsewhere $elsewhere", listOf("https://acme.test"), hooks.links)
+            hooks.outcome = null
+        }
+    }
+
+    @Test
+    fun aTourDoesNotCloseByItselfWhileItWaitsForItsNextStepsElement() {
+        val element = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val display = display("""[ { "id": "a", "root": { "type": "text", "text": "One" } }, { "id": "b", "root": { "type": "text", "text": "Two" } } ]""",
+            """{ "mode": "banner", "position": "top", "autoDismiss": { "value": 3, "unit": "seconds" } }""")
+        display.inView(true)
+        scope.advanceTimeBy(1_000)
+        hooks.element = element
+        display.activate("next", listOf(Action.GoToStep("b", emptyList())))
+        scope.advanceTimeBy(60_000)
+        assertNull("still waiting", hooks.outcome)
+        element.complete(true)
+        scope.runCurrent()
+        assertEquals("b", display.stepId)
+        scope.advanceTimeBy(60_000)
+        assertTrue("its time goes on", hooks.outcome!!.closed)
+    }
+
+    @Test
+    fun aSnoozeWithAStepOnAnotherScreenIsKeptEvenIfTheScreenIsCheckedDuringThePushPrompt() {
+        for (prompted in listOf(false, true)) {
+            hooks.outcome = null
+            val prompt = kotlinx.coroutines.CompletableDeferred<Unit>()
+            hooks.prompt = prompt
+            hooks.elsewhere.add("b")
+            val display = display(tour, """{ "mode": "tooltip", "elementId": "one" }""")
+            display.inView(true)
+            scope.advanceTimeBy(2_000)
+            display.activate("later", listOfNotNull(Action.GoToStep("b", emptyList()), Action.RequestPushPermission(false).takeIf { prompted }, Action.Snooze(DAY)))
+            scope.runCurrent()
+            if (prompted) {
+                display.screenChanged()
+                assertNull("the prompt is open", hooks.outcome)
+                prompt.complete(Unit)
+                scope.runCurrent()
+            }
+            assertEquals("prompted $prompted", DAY, hooks.outcome!!.snoozedForMs)
+            assertEquals("b", display.resume().stepId)
+        }
+    }
+
+    private val DAY = 24 * 60 * 60_000L
+
+    private fun leaving(actions: String): MessageDisplay {
+        val display = display(
+            """[ { "id": "a", "root": { "type": "column", "children": [
+                { "type": "textField", "questionId": "why", "label": "Why?" },
+                { "type": "button", "id": "next", "text": "Next", "actions": [ $actions ] } ] } },
+              { "id": "b", "target": { "elementId": "two" }, "pageRules": { "include": [ { "platform": "android", "value": "Cart" } ] },
+                "root": { "type": "text", "text": "Here" } } ]""",
+            """{ "mode": "tooltip", "elementId": "one" }"""
+        )
+        display.inView(true)
+        scope.advanceTimeBy(2_000)
+        hooks.element = kotlinx.coroutines.CompletableDeferred()
+        display.enter("why", "Too slow")
+        display.activate("next", (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().single().actions)
+        scope.runCurrent()
+        return display
+    }
+
+    @Test
+    fun theFirstStepIsViewedOnlyOnceTheMessageIsDisplayed() {
+        val display = display(tour, """{ "mode": "tooltip", "elementId": "one" }""")
+        scope.advanceTimeBy(5_000)
+        assertEquals("nobody saw it", emptyList<String>(), hooks.types)
+        display.inView(true)
+        scope.advanceTimeBy(1_500)
+        assertEquals(listOf("displayed", "stepViewed"), hooks.types)
+        display.activate("next", (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().single().actions)
+        scope.runCurrent()
+        assertEquals("b", hooks.reports.last { it.get("type").asString == "stepViewed" }.get("stepId").asString)
+        assertEquals(2, hooks.types.count { it == "stepViewed" })
+    }
+
+    @Test
+    fun aMessageShownAgainThisVisitCountsNeitherItsDisplayNorItsFirstStepAgain() {
+        hooks.displayedBefore = true
+        val display = display(tour, """{ "mode": "tooltip", "elementId": "one" }""")
+        display.inView(true)
+        scope.advanceTimeBy(2_000)
+        assertEquals(emptyList<String>(), hooks.types)
+        display.activate("next", (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().single().actions)
+        scope.runCurrent()
+        assertEquals("b", hooks.report("stepViewed").get("stepId").asString)
+    }
+
+    @Test
+    fun aTourClosedWhileItWaitsReportsItsAnswersOnce() {
+        val display = leaving("""{ "type": "goToStep", "stepId": "b" }""")
+        display.back()
+        assertTrue(display.isGone)
+        assertEquals("${hooks.types}", 1, hooks.types.count { it == "answered" })
+    }
+
+    @Test
+    fun aTourSnoozedOnTheWayToAStepWithItsOwnScreensComesBackOnIt() {
+        val display = leaving("""{ "type": "goToStep", "stepId": "b" }, { "type": "snooze", "for": { "value": 1, "unit": "days" } }""")
+        assertTrue(hooks.outcome!!.keepForVisit)
+        assertEquals("b", display.resume().stepId)
+        assertEquals("${hooks.types}", 1, hooks.types.count { it == "answered" })
+    }
+
+    @Test
+    fun aTourStaysUpUntilItsNextStepsElementIsThere() {
+        val element = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        val display = waitingTour(element)
+        element.complete(true)
+        scope.runCurrent()
+        assertEquals("b", display.stepId)
+        assertNull("never left the screen", hooks.outcome)
+        assertEquals("${hooks.types}", 2, hooks.types.count { it == "stepViewed" })
+    }
+
+    @Test
+    fun aTourEndsWhenItsNextStepsElementNeverComes() {
+        val element = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        waitingTour(element)
+        element.complete(false)
+        scope.runCurrent()
+        val failed = hooks.report("failed")
+        assertEquals("elementMissing", failed.get("reason").asString)
+        assertEquals("b", failed.get("stepId").asString)
+        assertEquals(false, hooks.outcome!!.closed)
+        assertEquals("${hooks.types}", 1, hooks.types.count { it == "stepViewed" })
+    }
+
+    @Test
+    fun aSubmitThatOpensAnotherMessageNeverShowsTheNextStep() {
+        val display = display(
+            """
+            [ { "id": "a", "root": { "type": "column", "children": [
+                { "type": "button", "id": "send", "text": "Send", "actions": [ { "type": "submit" }, { "type": "showMessage", "templateId": "01a29dbe-ae2b-7cc6-a3ea-dd282f275df8" } ] } ] } },
+              { "id": "b", "root": { "type": "column", "children": [
+                { "type": "textField", "questionId": "why", "label": "Why?" } ] } } ]
+            """
+        )
+        display.inView(true)
+        scope.advanceTimeBy(400)
+        val send = (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().single()
+        display.activate("send", send.actions)
+        assertEquals("a", display.stepId)
+        assertEquals("${hooks.types}", 1, hooks.types.count { it == "stepViewed" })
+        assertEquals("completed", hooks.report("dismissed").get("reason").asString)
+        assertEquals("send", hooks.outcome!!.followOn)
+    }
+
+    /** Taps the one button of a one-question step whose list is [actions], on a message with [more] steps. */
+    private fun tapped(actions: String, more: String = ""): MessageDisplay {
+        val display = display(
+            """[ { "id": "s", "root": { "type": "column", "children": [
+                { "type": "textField", "questionId": "why", "label": "Why?" },
+                { "type": "button", "id": "send", "text": "Send", "actions": [ $actions ] } ] } } $more ]"""
+        )
+        display.inView(true)
+        scope.advanceTimeBy(400)
+        val send = (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().single()
+        display.activate("send", send.actions)
+        scope.runCurrent()
+        return display
+    }
+
+    @Test
+    fun anActionThatFailsAfterASubmitIsSkippedAndTheMessageStillEnds() {
+        hooks.handlesActions = false
+        val perform = """{ "type": "performAction", "action": "open_orders" }"""
+        assertTrue(tapped("""{ "type": "submit" }, $perform, { "type": "openUrl", "url": "https://example.com" }, { "type": "dismiss" }""").isGone)
+        assertEquals(listOf("completed", "dismissed"), hooks.types.takeLast(2))
+        assertEquals(listOf("https://example.com"), hooks.links)
+        val thanks = """, { "id": "thanks", "root": { "type": "text", "text": "Thanks" } }"""
+        assertEquals("thanks", tapped("""{ "type": "submit" }, $perform, { "type": "goToStep", "stepId": "thanks" }""", thanks).stepId)
+        // Without one before it, it stops the list.
+        assertFalse(tapped("""$perform, { "type": "dismiss" }""").isGone)
+    }
+
+    @Test
+    fun aResponseCompletesBeforeThePushPromptOpens() {
+        for (end in listOf("""{ "type": "dismiss" }""", """{ "type": "showMessage", "templateId": "01a29dbe-ae2b-7cc6-a3ea-dd282f275df8" }""")) {
+            hooks.reports.clear()
+            val prompt = kotlinx.coroutines.CompletableDeferred<Unit>()
+            hooks.prompt = prompt
+            val display = tapped("""{ "type": "submit" }, { "type": "requestPushPermission" }, $end""")
+            assertFalse(display.isGone)
+            assertEquals("completed", hooks.types.last())
+            prompt.complete(Unit)
+            scope.runCurrent()
+            assertTrue(display.isGone)
+            assertEquals(listOf("completed", "dismissed"), hooks.types.takeLast(2))
+        }
+    }
+
+    @Test
+    fun aResponseCompletesBeforeAPushPromptThatComesAfterTheNextMessage() {
+        val prompt = kotlinx.coroutines.CompletableDeferred<Unit>()
+        hooks.prompt = prompt
+        val display = tapped("""{ "type": "submit" }, { "type": "showMessage", "templateId": "01a29dbe-ae2b-7cc6-a3ea-dd282f275df8" }, { "type": "requestPushPermission" }""")
+        assertFalse(display.isGone)
+        assertEquals("completed", hooks.types.last())
+        prompt.complete(Unit)
+        scope.runCurrent()
+        assertTrue(display.isGone)
+    }
+
     @Test
     fun aMissingAnswerKeepsASubmitFromClosingTheMessage() {
         val display = display(
@@ -424,5 +704,142 @@ internal class MessageDisplayTest {
         display.enter("plan_yearly", listOf("pro"))
         display.enter("plan_monthly", listOf("plus"))
         assertEquals(mapOf<String, Any>("plan_yearly" to "pro"), display.answers())
+    }
+
+    /** The shared `plan-picker.json`: one question across two tabs, then a thank-you that closes after 4 seconds. */
+    private val planPicker = JsonParser.parseString(javaClass.classLoader!!.getResource("in-app/in-app-format/plan-picker.json")!!.readText())
+        .asJsonObject.get("steps").toString()
+
+    private fun MessageDisplay.press(id: String) =
+        activate(id, (step.root as Component.Container).children.filterIsInstance<Component.Button>().single { it.id == id }.actions)
+
+    private fun MessageDisplay.plan(tab: Int) = tabs().tabs[tab].children.filterIsInstance<Component.ChoicePicker>().single()
+
+    @Test
+    fun aLinkCarriesTheAnswerOfTheTabShowing() {
+        val display = display(planPicker)
+        display.choose(display.plan(0).key, listOf("pro_monthly"), submit = false)
+        display.showTab(display.tabs(), 1)
+        // Its own choice, and none yet.
+        assertEquals(null, display.entry(display.plan(1).key))
+        display.press("checkout")
+        assertTrue(hooks.links.isEmpty())
+        assertEquals(setOf(display.plan(1).key), display.problems.keys)
+        // Not the other tab's problem.
+        display.showTab(display.tabs(), 0)
+        assertTrue(display.problems.isEmpty())
+        assertEquals(listOf("pro_monthly"), display.entry(display.plan(0).key))
+
+        display.showTab(display.tabs(), 1)
+        display.choose(display.plan(1).key, listOf("plus_yearly"), submit = false)
+        display.press("checkout")
+        assertEquals(listOf("https://acme.test/checkout?source=in_app&plan=plus_yearly#plans"), hooks.links)
+        assertEquals("""{"plan":"plus_yearly"}""", hooks.report("completed").get("answers").toString())
+    }
+
+    @Test
+    fun anAppActionIsGivenTheAnswer() {
+        val display = display(planPicker)
+        display.choose(display.plan(0).key, listOf("pro_monthly"), submit = false)
+        display.press("native_checkout")
+        assertEquals("pro_monthly", hooks.actions.single().value)
+    }
+
+    @Test
+    fun withoutAnAnswerAnAppActionKeepsItsOwnValueAndNothingTypedIsPassedOn() {
+        val display = display("""[ { "id": "main", "root": { "type": "column", "children": [
+            { "type": "choicePicker", "questionId": "size", "label": "Size", "options": [ { "value": 1, "label": "S" }, { "value": 2, "label": "M" } ] },
+            { "type": "textField", "questionId": "email", "label": "Email", "inputType": "email" } ] } } ]""")
+        display.enter("email", "ada@example.com")
+        display.activate("a", listOf(Action.PerformAction("buy", "any", "size")))
+        // As a custom HTML document could ask.
+        display.activate("b", listOf(Action.PerformAction("buy", null, "email"), Action.OpenUrl("https://acme.test", listOf("email" to "email"))))
+        display.enter("size", listOf(2L))
+        display.activate("c", listOf(Action.PerformAction("buy", "any", "size")))
+        assertEquals(listOf("any", null, "2"), hooks.actions.map { it.value })
+        assertEquals(listOf("https://acme.test"), hooks.links)
+    }
+
+    @Test
+    fun aThankYouClosesByItselfAsCompleted() {
+        val display = display(planPicker)
+        display.inView(true)
+        display.choose(display.plan(0).key, listOf("pro_monthly"), submit = false)
+        scope.advanceTimeBy(10_000)
+        // The question's step stays.
+        assertFalse(display.isGone)
+        display.press("native_checkout")
+        scope.advanceTimeBy(3_000)
+        display.touched(true)
+        scope.advanceTimeBy(10_000)
+        assertFalse(display.isGone)
+        display.touched(false)
+        scope.advanceTimeBy(1_001)
+        assertTrue(display.isGone)
+        assertEquals("completed", hooks.report("dismissed").get("reason").asString)
+    }
+
+    @Test
+    fun goingBackCancelsAStepsOwnAutoDismiss() {
+        val steps = """[ { "id": "one", "root": { "type": "text", "text": "One" } },
+            { "id": "two", "autoDismiss": { "value": 3, "unit": "seconds" }, "root": { "type": "text", "text": "Two" } } ]"""
+        val display = display(steps, """{ "mode": "banner", "position": "top", "autoDismiss": { "value": 10, "unit": "seconds" } }""")
+        display.inView(true)
+        scope.advanceTimeBy(8_000)
+        display.activate("next", listOf(Action.GoToStep("two", emptyList())))
+        // In place of the display's 2 seconds left.
+        scope.advanceTimeBy(2_500)
+        assertFalse(display.isGone)
+        display.back()
+        scope.advanceTimeBy(1_500)
+        assertFalse(display.isGone)
+        scope.advanceTimeBy(501)
+        assertEquals("autoDismiss", hooks.report("dismissed").get("reason").asString)
+    }
+
+    @Test
+    fun aSavedVisitKeepsEachTabsChoiceAndANumbersType() {
+        val display = display(planPicker)
+        display.enter(display.plan(0).key, listOf("pro_monthly"))
+        display.enter(display.plan(1).key, listOf("plus_yearly"))
+        display.enter("rating", listOf(5L))
+        display.showTab(display.tabs(), 1)
+        val saved = MessageDisplay.Resume.of(JsonParser.parseString(display.resume().toJson().toString()).asJsonObject)!!
+        val later = MessageDisplay(display.delivery, hooks, scope, saved) { scope.testScheduler.currentTime }
+        assertEquals(mapOf<String, Any>("plan" to "plus_yearly"), later.answers())
+        assertEquals(listOf("pro_monthly"), later.entry(later.plan(0).key))
+        assertEquals(listOf(5L), later.entry("rating"))
+    }
+
+    @Test
+    fun aTourKeepsItsNextStepAndTakesNoMoreAnswersWhileItWaitsForTheElement() {
+        val display = waitingTour(kotlinx.coroutines.CompletableDeferred())
+        assertEquals("saved, in case the app ends there", 1, hooks.stepsReached)
+        assertEquals("b", display.resume().stepId)
+        display.enter("late", true)
+        assertNull("its answers were sent already", display.entry("late"))
+    }
+
+    @Test
+    fun aMessageStaysOpenWhileThePushPromptIs() {
+        val display = display(
+            """
+            [ { "id": "a", "root": { "type": "column", "children": [
+                { "type": "button", "id": "ask", "text": "Turn on", "actions": [ { "type": "requestPushPermission" }, { "type": "goToStep", "stepId": "b" } ] } ] } },
+              { "id": "b", "root": { "type": "text", "text": "Thanks" } } ]
+            """,
+            """{ "mode": "banner", "position": "top", "autoDismiss": { "value": 5, "unit": "seconds" } }"""
+        )
+        display.inView(true)
+        val prompt = kotlinx.coroutines.CompletableDeferred<Unit>()
+        hooks.prompt = prompt
+        display.activate("ask", (display.step.root as Component.Container).children.filterIsInstance<Component.Button>().single().actions)
+        scope.advanceTimeBy(60_000)
+        assertFalse(display.isGone)
+        prompt.complete(Unit)
+        scope.runCurrent()
+        assertEquals("b", display.stepId)
+        scope.advanceTimeBy(6_000)
+        assertTrue("counts down again", display.isGone)
     }
 }

@@ -460,6 +460,9 @@ call `fetchNextInboxPage()` while the listener's `hasMore` is true.
   When your app opens a link from the inbox that `openInbox()` shows, the inbox closes. A
   `KiroraInbox` in your own screen stays open.
 - When a message runs an app action, such as opening your chat, the SDK calls `handleInAppAction`.
+- A link or app action can carry the option a customer chose, such as `?plan=pro_monthly` in the
+  link, or `pro_monthly` as the action's `value`. Always look up the price of the plan yourself:
+  the link can be changed on the device.
 - `showMessage(campaignId)` asks Kirora for a campaign's message now, such as from a "Give feedback"
   button.
 - A message can ask for a Google Play rating only if your app includes

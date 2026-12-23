@@ -1,5 +1,6 @@
 package com.kirora.androidsdk.inapp
 
+import android.net.Uri
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonPrimitive
@@ -110,10 +111,10 @@ internal object Questions {
         if (digits.isEmpty() || digits.startsWith("+")) return digits
         if (digits.startsWith("00")) return "+${digits.drop(2)}"
         val (letters, code) = country
-        return "+$code${withoutHomePrefix(letters, digits)}"
+        return "+$code${withoutHomePrefix(letters, code, digits)}"
     }
 
-    private fun withoutHomePrefix(country: String, digits: String): String = when (country) {
+    private fun withoutHomePrefix(country: String, code: String, digits: String): String = when (country) {
         // The 0 is part of the number.
         "IT", "SM", "VA", "BJ", "CG", "CI", "GA" -> digits
         "HU" -> digits.removePrefix("06")
@@ -122,7 +123,8 @@ internal object Questions {
         "TM" -> if (digits.length == 9) digits.removePrefix("8") else digits
         "BY" -> if (digits.length == 11) digits.removePrefix("80") else digits
         "AR" -> argentineMobile(digits.removePrefix("0"))
-        else -> digits.removePrefix("0")
+        // The US, Canada and the others that share the code 1, which people dial at home too.
+        else -> if (code == "1" && digits.length == 11 && digits.startsWith("1")) digits.drop(1) else digits.removePrefix("0")
     }
 
     /** A mobile dialled at home has a 15 after its area code; from abroad, a 9 before it instead. */
@@ -201,6 +203,22 @@ internal object Questions {
         is Int -> toDouble()
         is Double -> this
         else -> null
+    }
+
+    /**
+     * [url] with [parameters] added to its query, after its own and before its fragment, encoded as
+     * UTF-8 with a space as `%20` (correction 25).
+     */
+    fun link(url: String, parameters: List<Pair<String, String>>): String {
+        if (parameters.isEmpty()) return url
+        val address = url.substringBefore('#')
+        val separator = when {
+            '?' !in address -> "?"
+            address.last() in "?&" -> ""
+            else -> "&"
+        }
+        val added = parameters.joinToString("&") { (name, value) -> "${Uri.encode(name)}=${Uri.encode(value)}" }
+        return address + separator + added + url.substring(address.length)
     }
 
     /** An answer as JSON: a whole number without a fraction, an option list as an array. */

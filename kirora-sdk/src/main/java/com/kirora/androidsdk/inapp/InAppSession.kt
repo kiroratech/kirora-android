@@ -1,5 +1,6 @@
 package com.kirora.androidsdk.inapp
 
+import androidx.annotation.VisibleForTesting
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
@@ -52,16 +53,16 @@ import retrofit2.Response
 internal interface InAppPresenter {
     /**
      * When [delivery] may show: 0 for now, a wait in ms for its delay, or null while it doesn't
-     * fit (another screen, or its trigger hasn't happened). [asked]: the customer asked for it (on
+     * fit (another screen, or its trigger hasn't happened). [askedByCustomer]: the customer asked for it (on
      * demand, or a follow-on), so its screen rules, trigger and delay don't count.
      */
-    fun readyIn(delivery: InAppDelivery, asked: Boolean = false): Long?
+    fun readyIn(delivery: InAppDelivery, askedByCustomer: Boolean = false): Long?
 
     /**
      * Checked again just before drawing (format 14.3): the screen may have changed meanwhile.
-     * [asked]: the customer asked for it (on demand, or a follow-on), so its screen rules don't count.
+     * [askedByCustomer]: the customer asked for it (on demand, or a follow-on), so its screen rules don't count.
      */
-    fun fitsNow(delivery: InAppDelivery, asked: Boolean): Boolean
+    fun fitsNow(delivery: InAppDelivery, askedByCustomer: Boolean): Boolean
 
     /** Draws [delivery] and returns once it's gone. Throws when it can't be drawn. */
     suspend fun show(delivery: InAppDelivery, session: InAppSession): Shown
@@ -93,7 +94,7 @@ internal interface InAppPresenter {
         /** It closed to show the message this component's `showMessage` action asks for (correction 16). */
         val followOn: String? = null,
         /** Not closed, and its step kept for the visit: it goes on from there when shown again (correction 17). */
-        val keep: Boolean = false
+        val keepForVisit: Boolean = false
     )
 }
 
@@ -193,7 +194,7 @@ internal class InAppSession(
      */
     private val onDemand: MutableSet<String> = ConcurrentHashMap.newKeySet()
     /** Places with a Confirm under way or a message on screen (format 5.1). */
-    private val busy = HashSet<String>()
+    private val busyPlaces = HashSet<String>()
     /** Messages on screen, by id. */
     private val shown = HashSet<String>()
 
@@ -345,7 +346,7 @@ internal class InAppSession(
             "recall" -> data.stringField("dispatchId")?.let { dispatchId ->
                 recall(dispatchId)
             }
-            "inbox" -> if (!inbox.receive(data)) KiroraLogger.d("An inbox message was left out: it is not valid")
+            "inbox" -> inbox.receive(data)
             "inboxState" -> inbox.state(data)
             "reconnect" -> return data.longField("delayMs")?.coerceIn(0L, RetryAfter.MAX_MS)
         }
@@ -373,7 +374,7 @@ internal class InAppSession(
     }
 
     /** Holds [delivery] as the latest of its message. Answers whether it's held now. */
-    private fun hold(delivery: InAppDelivery, asked: Boolean = false): Boolean {
+    private fun hold(delivery: InAppDelivery, askedByCustomer: Boolean = false): Boolean {
         val known = held[delivery.messageId]
         if (known != null && known.delivery.revision >= delivery.revision) return false
         if (delivery.dispatchId in recalled) return false
@@ -382,7 +383,7 @@ internal class InAppSession(
             // The customer asked for it (on demand, or a follow-on): Kirora sends a message it
             // still thinks is open, its close not yet reported, or never reported without
             // tracking consent. Shown again; for anything else a close holds until it expires.
-            if (!asked) return false
+            if (!askedByCustomer) return false
             closed.remove(delivery.messageId)
         }
         if (known != null) {
@@ -538,13 +539,13 @@ internal class InAppSession(
         )
         for (waiting in ready) {
             val place = waiting.delivery.place
-            if (place !in busy) {
-                busy.add(place)
+            if (place !in busyPlaces) {
+                busyPlaces.add(place)
                 scope.launch {
                     try {
                         confirmAndShow(waiting, place, presenter)
                     } finally {
-                        busy.remove(place)
+                        busyPlaces.remove(place)
                         evaluate()
                     }
                 }
@@ -627,8 +628,8 @@ internal class InAppSession(
         // A revision in another place waits for that place, and is confirmed again then.
         val revisedPlace = toShow.place
         if (revisedPlace != place) {
-            if (revisedPlace in busy) return
-            busy.add(revisedPlace)
+            if (revisedPlace in busyPlaces) return
+            busyPlaces.add(revisedPlace)
         }
         shown.add(toShow.messageId)
         var followOnFrom: String? = null
@@ -647,7 +648,7 @@ internal class InAppSession(
             waiting.notBefore = deps.clock() + waiting.backoff.failed()
         } finally {
             shown.remove(toShow.messageId)
-            if (revisedPlace != place) busy.remove(revisedPlace)
+            if (revisedPlace != place) busyPlaces.remove(revisedPlace)
         }
         // The place is kept for it a moment, so nothing else waiting shows in between.
         followOnFrom?.let { componentId -> withTimeoutOrNull(deps.timing.confirmTimeoutMs) { followOn(toShow, componentId).join() } }
@@ -668,7 +669,7 @@ internal class InAppSession(
             syncClock(answer.serverTime)
             when (val checked = DeliveryCheck.check(answer.delivery, deps.allowed())) {
                 is Checked.Ok -> if (
-                    hold(checked.delivery, asked = true) ||
+                    hold(checked.delivery, askedByCustomer = true) ||
                     // Already waiting here (its placement gone, say): asked for again, it goes ahead
                     // of its usual rules. Only one on screen now is left as it is.
                     (checked.delivery.messageId in held && checked.delivery.messageId !in shown)
@@ -711,10 +712,10 @@ internal class InAppSession(
      * happens when there's none. Throws Kirora's error, or why it couldn't be asked.
      */
     suspend fun fetchNextInboxPage() {
-        val asked = withContext(dispatcher) { inbox.nextCursor }
+        val cursor = withContext(dispatcher) { inbox.nextCursor }
         paging.withLock {
             // Another list on screen may have loaded it while this waited.
-            val page = withContext(dispatcher) { if (inbox.nextCursor == asked) inbox.startPage() else null } ?: return
+            val page = withContext(dispatcher) { if (inbox.nextCursor == cursor) inbox.startPage() else null } ?: return
             try {
                 val body = inboxAuthorized { api, auth -> api.listInbox(page.cursor, INBOX_PAGE, auth) }.body() as? JsonObject
                 val items = body?.get("data") as? JsonArray ?: throw KiroraError("Kirora's inbox page couldn't be read")
@@ -758,17 +759,17 @@ internal class InAppSession(
 
     /** Marks every inbox message read, on every device. Throws when Kirora refuses, after undoing it here. */
     suspend fun markAllInboxRead() {
-        val all = withContext(dispatcher) { inbox.setAllRead() }
+        val allRead = withContext(dispatcher) { inbox.setAllRead() }
         try {
             val answer = inboxCall { api, auth -> api.readAllInbox(auth) }
             withContext(dispatcher) {
-                inbox.allReadDone(all, answer)
+                inbox.allReadDone(allRead, answer)
                 save()
             }
         } catch (e: Exception) {
             withContext(NonCancellable + dispatcher) {
-                inbox.answered(all.stamp)
-                inbox.undoAllRead(all)
+                inbox.answered(allRead.stamp)
+                inbox.undoAllRead(allRead)
                 save()
             }
             throw e
@@ -781,7 +782,7 @@ internal class InAppSession(
      * deleted already, on another device say, so it stays gone.
      */
     suspend fun deleteInboxMessage(messageId: String) {
-        val mine = withContext(dispatcher) { inbox.remove(messageId) }
+        val changeStamp = withContext(dispatcher) { inbox.remove(messageId) }
         try {
             try {
                 inboxAuthorized { api, auth -> api.deleteInboxMessage(messageId, auth) }
@@ -789,12 +790,12 @@ internal class InAppSession(
                 if (e.status != 404) throw e
             }
             withContext(dispatcher) {
-                inbox.deleted(messageId, mine)
+                inbox.deleted(messageId, changeStamp)
                 save()
             }
         } catch (e: Exception) {
             withContext(NonCancellable + dispatcher) {
-                inbox.putBack(messageId, mine)
+                inbox.putBack(messageId, changeStamp)
                 save()
             }
             throw e
@@ -945,11 +946,11 @@ internal class InAppSession(
         val saved = deps.stateFile.read() as? JsonObject ?: return
         if (saved.stringField("subject") != user.subject) return
         val deliveries = saved.get("deliveries") as? JsonArray ?: return
-        var all = true
+        var allRestored = true
         for (item in deliveries) {
             val raw = (item as? JsonPrimitive)?.takeIf { it.isString }?.asString
             val checked = raw?.let { DeliveryCheck.check(it, deps.allowed()) }
-            if (checked is Checked.Ok) hold(checked.delivery) else all = false
+            if (checked is Checked.Ok) hold(checked.delivery) else allRestored = false
         }
         (saved.get("waits") as? JsonObject)?.entrySet()?.forEach { (messageId, value) ->
             val waiting = held[messageId] ?: return@forEach
@@ -958,11 +959,11 @@ internal class InAppSession(
             waiting.displayed = wait.booleanField("displayed")
             waiting.placed = wait.booleanField("placed")
         }
-        if (!inbox.restore(saved.get("inbox"))) all = false
+        if (!inbox.restore(saved.get("inbox"))) allRestored = false
         (saved.get("onDemand") as? JsonArray)?.forEach { id ->
             (id as? JsonPrimitive)?.takeIf { it.isString }?.asString?.takeIf { it in held }?.let { onDemand.add(it) }
         }
-        stateVersion = if (all && saved.stringField("build") == build()) saved.longField("stateVersion") else null
+        stateVersion = if (allRestored && saved.stringField("build") == build()) saved.longField("stateVersion") else null
     }
 
     /** What decides which messages this build of the app accepts. */
@@ -1017,8 +1018,10 @@ internal class InAppSession(
 
     // ---- For tests ---------------------------------------------------------------------------
 
+    @VisibleForTesting
     internal suspend fun heldForTesting(): List<InAppDelivery> = withContext(dispatcher) { held.values.map { it.delivery } }
 
+    @VisibleForTesting
     internal suspend fun <T> onSessionThread(block: () -> T): T = withContext(dispatcher) { block() }
 
     companion object {

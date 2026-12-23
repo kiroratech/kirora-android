@@ -22,6 +22,8 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import java.lang.ref.WeakReference
+import java.util.WeakHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
@@ -69,8 +71,23 @@ internal class InAppViewOwner(private val parent: Lifecycle?) : LifecycleOwner, 
 }
 
 internal object InAppViewOwners {
+    /** The owner each view was last on screen under. */
+    private val lastOwners = WeakHashMap<View, WeakReference<LifecycleOwner>>()
+
+    /** Readies [view], as it goes on screen, for the Compose view it holds. */
+    fun ensure(view: ViewGroup) {
+        ensureOwners(view)
+        val owner = view.findViewTreeLifecycleOwner()
+        // Put back under another owner, such as the next fragment, Compose would wait for the
+        // last one, which is over, and draw nothing: it starts again, with a new view inside.
+        if (lastOwners.put(view, WeakReference(owner))?.get() !== owner) (view.getChildAt(0) as? AbstractComposeView)?.run {
+            disposeComposition()
+            removeAllViews()
+        }
+    }
+
     /** Gives [view] the SDK's owners if nothing above it has any. */
-    fun ensure(view: View) {
+    private fun ensureOwners(view: View) {
         if (view.findViewTreeLifecycleOwner() != null) return
         val activity = view.context.activity()
         val owner = InAppViewOwner((activity as? LifecycleOwner)?.lifecycle)

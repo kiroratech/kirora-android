@@ -90,8 +90,8 @@ internal object DeliveryCheck {
     }
 
     fun check(json: JsonElement?, allowed: Allowed = Allowed.NONE): Checked {
-        val obj = json as? JsonObject ?: return Checked.Invalid
-        return check(obj.toString(), allowed)
+        val root = json as? JsonObject ?: return Checked.Invalid
+        return check(root.toString(), allowed)
     }
 
     private fun check(raw: String, json: JsonObject, allowed: Allowed): Checked = try {

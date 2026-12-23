@@ -7,6 +7,7 @@ import android.content.ClipboardManager
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentDialog
+import androidx.annotation.VisibleForTesting
 import androidx.compose.runtime.snapshotFlow
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.DefaultLifecycleObserver
@@ -41,6 +42,8 @@ import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -197,9 +200,9 @@ internal class InAppScreens(
      * reports `elementMissing` and ends the tour for the visit; the first step waits for as long
      * as the message lasts (correction 17).
      */
-    private fun keptReadyIn(delivery: InAppDelivery, kept: Kept, asked: Boolean): Long? {
+    private fun keptReadyIn(delivery: InAppDelivery, kept: Kept, askedByCustomer: Boolean): Long? {
         val stepId = kept.resume.stepId
-        if (!placeAvailable(delivery, stepId, element = false) || !primerFits(delivery) || !screenFits(delivery, stepId, asked)) {
+        if (!placeAvailable(delivery, stepId, element = false) || !primerFits(delivery) || !screenFits(delivery, stepId, askedByCustomer)) {
             kept.elementSince = null
             return null
         }
@@ -234,15 +237,17 @@ internal class InAppScreens(
      */
     private fun scrollToElement(delivery: InAppDelivery, stepId: String, kept: Kept, since: Long) {
         val element = elementOf(delivery, stepId) ?: return
-        fun waiting() = kept.elementSince == since && this.kept[delivery.messageId] === kept
-        main.launch {
-            while (waiting() && !InAppElements.isMarked(element)) delay(200)
-            if (!waiting()) return@launch
-            val scrolled = client.wrapperElementScroller?.let { askWrapper(it, element) } ?: false
-            // The user may have moved on while the wrapper answered.
-            if (!scrolled && waiting()) InAppElements.scrollTo(element)
-            InAppElements.refreshSoon()
-        }
+        main.launch { scrollTo(element) { kept.elementSince == since && this@InAppScreens.kept[delivery.messageId] === kept } }
+    }
+
+    /** Scrolls to [element] once it's marked, while it's still [awaited]. */
+    private suspend fun scrollTo(element: String, awaited: () -> Boolean) {
+        while (awaited() && !InAppElements.isMarked(element)) delay(200)
+        if (!awaited()) return
+        val scrolled = client.wrapperElementScroller?.let { askWrapper(it, element) } ?: false
+        // The user may have moved on while the wrapper answered.
+        if (!scrolled && awaited()) InAppElements.scrollTo(element)
+        InAppElements.refreshSoon()
     }
 
     /** The messages on screen, by messageId. */
@@ -355,31 +360,31 @@ internal class InAppScreens(
 
     // ---- InAppPresenter -----------------------------------------------------------------------
 
-    override fun readyIn(delivery: InAppDelivery, asked: Boolean): Long? {
+    override fun readyIn(delivery: InAppDelivery, askedByCustomer: Boolean): Long? {
         if (destroyed) return null
         checkVisit()
         if (delivery.messageId in endedThisVisit) return null
-        keptFor(delivery)?.let { return keptReadyIn(delivery, it, asked) }
+        keptFor(delivery)?.let { return keptReadyIn(delivery, it, askedByCustomer) }
         if (!placeAvailable(delivery) || !primerFits(delivery)) return null
-        val onPage = screenFits(delivery, delivery.message.steps.first().id, asked)
-        if (asked) return if (onPage) 0L else null
+        val onPage = screenFits(delivery, delivery.message.steps.first().id, askedByCustomer)
+        if (askedByCustomer) return if (onPage) 0L else null
         val left = timing.readyIn(delivery, onPage, elapsed(), visible)
         return if (left == Long.MAX_VALUE) null else left
     }
 
-    override fun fitsNow(delivery: InAppDelivery, asked: Boolean): Boolean {
+    override fun fitsNow(delivery: InAppDelivery, askedByCustomer: Boolean): Boolean {
         if (delivery.messageId in endedThisVisit) return false
         val stepId = openingStep(delivery)
-        return placeAvailable(delivery, stepId) && primerFits(delivery) && screenFits(delivery, stepId, asked)
+        return placeAvailable(delivery, stepId) && primerFits(delivery) && screenFits(delivery, stepId, askedByCustomer)
     }
 
     /**
      * Whether the screen in front suits [delivery] on [stepId]: one of the step's own screens where
      * it has them, for a tour (correction 17); otherwise the message's screen rules, unless the
-     * customer [asked] for it (on demand, or a follow-on).
+     * customer [askedByCustomer] for it (on demand, or a follow-on).
      */
-    private fun screenFits(delivery: InAppDelivery, stepId: String, asked: Boolean): Boolean {
-        val own = delivery.message.step(stepId)?.screens ?: return asked || rulesMatch(delivery.message.pageRules)
+    private fun screenFits(delivery: InAppDelivery, stepId: String, askedByCustomer: Boolean): Boolean {
+        val own = delivery.message.step(stepId)?.screens ?: return askedByCustomer || rulesMatch(delivery.message.pageRules)
         return rulesMatch(PageRules(include = own, exclude = null))
     }
 
@@ -411,6 +416,7 @@ internal class InAppScreens(
     }
 
     /** The display of [messageId] on screen, for tests. */
+    @VisibleForTesting
     internal fun displayForTesting(messageId: String): MessageDisplay? = onScreen[messageId]?.display
 
     override fun takeDown(messageId: String) {
@@ -592,17 +598,17 @@ internal class InAppScreens(
         }
 
         /** The host's own view of whether it can be seen; counted only while the app is visible. */
-        override fun inView(seen: Boolean) {
-            hostInView = seen
-            inViewNow(seen && visible)
+        override fun inView(isInView: Boolean) {
+            hostInView = isInView
+            inViewNow(isInView && visible)
         }
 
         fun visibilityChanged() = inViewNow(hostInView && visible)
 
-        private fun inViewNow(seen: Boolean) {
-            if (seen == inView) return
-            inView = seen
-            display.inView(seen)
+        private fun inViewNow(isInView: Boolean) {
+            if (isInView == inView) return
+            inView = isInView
+            display.inView(isInView)
         }
 
         override fun swiped() {
@@ -699,6 +705,33 @@ internal class InAppScreens(
             return InAppElements.bounds(element) != null
         }
 
+        override suspend fun awaitElement(stepId: String): Boolean = coroutineScope {
+            val element = elementOf(delivery, stepId) ?: return@coroutineScope false
+            // Counted only while a screen is in front.
+            var since: Long? = null
+            var scrolling: Job? = null
+            while (!elementPresent(stepId)) {
+                if (resumed?.get() == null) {
+                    since = null
+                    scrolling?.cancel()
+                } else {
+                    val began = since ?: elapsed().also {
+                        since = it
+                        scrolling = launch { scrollTo(element) { true } }
+                    }
+                    if (elapsed() - began >= ELEMENT_WAIT_MS) {
+                        // Known before it goes, so it's not taken for one that may show again this visit.
+                        endedThisVisit.add(delivery.messageId)
+                        scrolling?.cancel()
+                        return@coroutineScope false
+                    }
+                }
+                delay(100)
+            }
+            scrolling?.cancel()
+            true
+        }
+
         override val displayedBefore: Boolean
             get() {
                 checkVisit()
@@ -724,7 +757,7 @@ internal class InAppScreens(
         override fun gone(outcome: InAppPresenter.Shown) {
             if (onScreen[delivery.messageId] === this) onScreen.remove(delivery.messageId)
             reached.remove(delivery.messageId)
-            if (outcome.keep && !outcome.closed) {
+            if (outcome.keepForVisit && !outcome.closed) {
                 kept[delivery.messageId] = Kept(delivery.revision, display.resume(), saved = ownScreens(delivery))
             } else {
                 kept.remove(delivery.messageId)

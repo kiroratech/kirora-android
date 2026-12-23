@@ -2,6 +2,7 @@ package com.kirora.androidsdk.inapp
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.kirora.androidsdk.utils.KiroraLogger
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -88,5 +89,56 @@ internal class InboxExpiryTest {
         val next = inbox.startPage()!!
         inbox.addPage(next, com.google.gson.JsonArray().apply { add(entry("44444444-4444-4444-8444-444444444444", "2099-01-01T00:00:00.000Z")) }, null)
         assertTrue(inbox.list(null).none { it.read })
+    }
+
+    private fun logged(block: () -> Unit): List<String> {
+        val lines = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val listener: (com.kirora.androidsdk.utils.LogEntry) -> Unit = { lines += it.message }
+        val level = KiroraLogger.logLevel
+        KiroraLogger.logLevel = com.kirora.androidsdk.model.LogLevel.DEBUG
+        KiroraLogger.addLogListener(listener)
+        try {
+            block()
+        } finally {
+            KiroraLogger.removeLogListener(listener)
+            KiroraLogger.logLevel = level
+        }
+        return lines
+    }
+
+    @Test
+    fun theDebugLogSaysWhyAnInboxMessageWasLeftOutWithoutItsWords() {
+        val id = "33333333-3333-4333-8333-333333333333"
+        val lines = logged {
+            inbox.receive(entry(id, "not a time"))
+            inbox.receive(entry(id, "2099-01-01T00:00:00.000Z").apply {
+                getAsJsonObject("delivery").getAsJsonObject("display").addProperty("title", "Hello".repeat(30))
+            })
+            inbox.receive(entry(id, "2099-01-01T00:00:00.000Z"))
+        }
+        assertEquals(
+            listOf(
+                "Inbox message $id was left out: its expiresAt is missing or not valid",
+                "Inbox message $id was left out: its title is missing or too long"
+            ),
+            lines
+        )
+    }
+
+    @Test
+    fun theDebugLogSaysOnceWhenTheWorkspacesThemeCannotBeRead() {
+        val settings = JsonParser.parseString("""{"unreadCount":0,"inbox":{"settings":{},"theme":{"colors":"blue"}}}""") as JsonObject
+        val lines = logged {
+            inbox.connected(settings)
+            inbox.connected(settings)
+        }
+        assertEquals(listOf("The workspace's inbox theme could not be read, so the default theme is used"), lines)
+    }
+
+    @Test
+    fun aStepIsNamedInEnglishAndNumberedInOtherLanguages() {
+        val words = InAppWords.of("en")
+        assertEquals("Step 2 of 3", words.stepOf(2, 3, "en-GB"))
+        assertEquals("2 / 3", words.stepOf(2, 3, "fr"))
     }
 }

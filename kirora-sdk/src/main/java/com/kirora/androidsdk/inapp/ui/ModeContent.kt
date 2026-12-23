@@ -81,17 +81,17 @@ import kotlinx.coroutines.launch
 private val SLIDE = 40.dp
 
 /** The customer asked for less motion: slide and scale become a fade (format 12.2). */
-private fun gentle(kind: String, calm: Boolean) = if (calm && (kind == "slide" || kind == "scale")) "fade" else kind
+private fun gentle(kind: String, reducedMotion: Boolean) = if (reducedMotion && (kind == "slide" || kind == "scale")) "fade" else kind
 
 /** The appearing transition named (format 12.1); a slide moves by what [slideBy] gives for its height. */
-internal fun enterOf(kind: String, calm: Boolean, slideBy: (Int) -> Int): EnterTransition = when (gentle(kind, calm)) {
+internal fun enterOf(kind: String, reducedMotion: Boolean, slideBy: (Int) -> Int): EnterTransition = when (gentle(kind, reducedMotion)) {
     "none" -> EnterTransition.None
     "slide" -> slideInVertically(tween(TRANSITION_MS), slideBy) + fadeIn(tween(TRANSITION_MS))
     "scale" -> scaleIn(tween(TRANSITION_MS), initialScale = 0.92f) + fadeIn(tween(TRANSITION_MS))
     else -> fadeIn(tween(TRANSITION_MS))
 }
 
-internal fun exitOf(kind: String, calm: Boolean, slideBy: (Int) -> Int): ExitTransition = when (gentle(kind, calm)) {
+internal fun exitOf(kind: String, reducedMotion: Boolean, slideBy: (Int) -> Int): ExitTransition = when (gentle(kind, reducedMotion)) {
     "none" -> ExitTransition.None
     "slide" -> slideOutVertically(tween(TRANSITION_MS), slideBy) + fadeOut(tween(TRANSITION_MS))
     "scale" -> scaleOut(tween(TRANSITION_MS), targetScale = 0.92f) + fadeOut(tween(TRANSITION_MS))
@@ -134,7 +134,7 @@ internal fun ModalContent(display: MessageDisplay, shown: MutableTransitionState
     val settings = display.message.display
     val filling = display.delivery.mode == "fullscreen"
     val context = LocalContext.current
-    val calm = remember { calm(context) }
+    val reducedMotion = remember { prefersReducedMotion(context) }
     val density = LocalDensity.current
     val slide = with(density) { SLIDE.roundToPx() }
     val fromTop = settings.position == "top"
@@ -167,8 +167,8 @@ internal fun ModalContent(display: MessageDisplay, shown: MutableTransitionState
             val safeHeight = maxHeight
             AnimatedVisibility(
                 shown,
-                enter = enterOf(animation.enter, calm) { if (filling || !fromTop) slide else -slide },
-                exit = exitOf(animation.exit, calm) { if (filling || !fromTop) slide else -slide }
+                enter = enterOf(animation.enter, reducedMotion) { if (filling || !fromTop) slide else -slide },
+                exit = exitOf(animation.exit, reducedMotion) { if (filling || !fromTop) slide else -slide }
             ) {
                 if (filling) {
                     MessageFrame(display, Modifier.fillMaxSize().holdWhileTouched(display), filling = true)
@@ -197,7 +197,7 @@ internal fun ModalContent(display: MessageDisplay, shown: MutableTransitionState
 internal fun BannerContent(display: MessageDisplay, shown: MutableTransitionState<Boolean>, insets: PaddingValues, swiped: () -> Unit) {
     val top = display.message.display.position != "bottom"
     val context = LocalContext.current
-    val calm = remember { calm(context) }
+    val reducedMotion = remember { prefersReducedMotion(context) }
     val animation = display.message.animation
     val screenHeight = LocalConfiguration.current.screenHeightDp.dp
     val scope = rememberCoroutineScope()
@@ -213,8 +213,8 @@ internal fun BannerContent(display: MessageDisplay, shown: MutableTransitionStat
     ) {
         AnimatedVisibility(
             shown,
-            enter = enterOf(animation.enter, calm) { if (top) -it * 2 else it * 2 },
-            exit = exitOf(animation.exit, calm) { if (top) -it * 2 else it * 2 }
+            enter = enterOf(animation.enter, reducedMotion) { if (top) -it * 2 else it * 2 },
+            exit = exitOf(animation.exit, reducedMotion) { if (top) -it * 2 else it * 2 }
         ) {
             MessageFrame(
                 display,
@@ -288,7 +288,7 @@ internal fun TooltipContent(
     // The message's own, which start and end follow, whatever the device's.
     val left = !display.message.rtl
     val context = LocalContext.current
-    val calm = remember { calm(context) }
+    val reducedMotion = remember { prefersReducedMotion(context) }
     val spotlight = settings.spotlight
     val dark = isSystemInDarkTheme()
     val root = step.root
@@ -324,8 +324,8 @@ internal fun TooltipContent(
                 AnimatedVisibility(
                     shown,
                     Modifier.layoutId("tooltip"),
-                    enter = enterOf(if (display.message.animation.enter == "slide") "fade" else display.message.animation.enter, calm) { 0 },
-                    exit = exitOf(if (display.message.animation.exit == "slide") "fade" else display.message.animation.exit, calm) { 0 }
+                    enter = enterOf(if (display.message.animation.enter == "slide") "fade" else display.message.animation.enter, reducedMotion) { 0 },
+                    exit = exitOf(if (display.message.animation.exit == "slide") "fade" else display.message.animation.exit, reducedMotion) { 0 }
                 ) {
                     MessageFrame(
                         display,
@@ -410,8 +410,8 @@ internal fun TooltipContent(
  * and edge margin) fit in its [room]; otherwise, as for auto, the side with most room, a tie going
  * to the first in [room]'s order: top, bottom, start, end.
  */
-internal fun tooltipSide(asked: String, room: Map<String, Int>, width: Int, height: Int, space: Int): String {
-    val size = if (asked == "top" || asked == "bottom") height else width
-    if (asked in room && room.getValue(asked) >= size + space) return asked
-    return room.maxByOrNull { it.value }!!.key
+internal fun tooltipSide(preferred: String, room: Map<String, Int>, width: Int, height: Int, space: Int): String {
+    val size = if (preferred == "top" || preferred == "bottom") height else width
+    if (preferred in room && room.getValue(preferred) >= size + space) return preferred
+    return room.maxByOrNull { it.value }?.key ?: "bottom"
 }

@@ -110,8 +110,13 @@ internal open class FakeKiroraApiService : KiroraApiService {
         return confirmResponder?.invoke(messageId, body) ?: confirmAnswer("show")
     }
 
-    override suspend fun followOnInApp(messageId: String, body: JsonObject, authorization: String?): Response<JsonElement> =
-        confirmAnswer("doNotShow")
+    /** Each follow-on request, by the message it came from. */
+    val followOnRequests = CopyOnWriteArrayList<Pair<String, JsonObject>>()
+
+    override suspend fun followOnInApp(messageId: String, body: JsonObject, authorization: String?): Response<JsonElement> {
+        followOnRequests.add(messageId to body)
+        return confirmAnswer("doNotShow")
+    }
 
     /** Answers `POST /in-app/show`; doNotShow when unset. */
     @Volatile var showResponder: ((JsonObject) -> Response<JsonElement>)? = null

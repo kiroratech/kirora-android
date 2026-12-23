@@ -5,6 +5,7 @@ import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -319,6 +320,7 @@ public class Kirora internal constructor(
     private val dropped = AtomicLong()
 
     /** Events Kirora has given up on since this instance started, whatever the reason. */
+    @VisibleForTesting
     internal val droppedEventCount: Long
         get() = dropped.get()
 
@@ -414,7 +416,7 @@ public class Kirora internal constructor(
         )
         apiService = api
 
-        val batchMgr = KiroraBatchManager(
+        val newBatchManager = KiroraBatchManager(
             store = queue,
             apiService = api,
             scope = scope,
@@ -426,9 +428,9 @@ public class Kirora internal constructor(
             serverHold = ServerHold.stored(prefs, "events"),
             clock = environment.clock
         )
-        batchManager = batchMgr
+        batchManager = newBatchManager
 
-        val pushMgr = KiroraPushManager(
+        val newPushManager = KiroraPushManager(
             context = app,
             preferences = prefs,
             global = globalPrefs,
@@ -443,7 +445,7 @@ public class Kirora internal constructor(
             onAuthFailure = ::reportAuthFailure,
             clock = environment.clock
         )
-        pushManager = pushMgr
+        pushManager = newPushManager
 
         val opens = KiroraAppOpenReporter(
             daoProvider = { db.value?.appOpenDao() },
@@ -451,7 +453,7 @@ public class Kirora internal constructor(
             apiService = { apiService },
             scope = scope,
             identity = identity,
-            registeredPushAppId = pushMgr::registeredPushAppId,
+            registeredPushAppId = newPushManager::registeredPushAppId,
             trackingAllowed = ::trackingAllowed,
             onAuthFailure = ::reportAuthFailure,
             persistSpacing = this.options.trackSessions,
@@ -480,7 +482,7 @@ public class Kirora internal constructor(
         )
 
         val inAppOptions = this.options.inApp
-        val inAppMgr = if (!inAppOptions.enabled) null else InAppManager(
+        val newInAppManager = if (!inAppOptions.enabled) null else InAppManager(
             directory = InAppManager.directory(app, namespace),
             api = { apiService },
             identity = identity,
@@ -491,19 +493,20 @@ public class Kirora internal constructor(
             onAuthFailure = ::reportAuthFailure,
             processLifecycle = { processLifecycle() },
             startPaused = inAppOptions.startPaused,
+            appVersion = { provider.app.version.ifBlank { null } },
             timing = environment.inAppTiming,
             allowed = { Allowed(html = this.options.allowCustomHtml, push = this.options.push != null) },
             signal = inAppCalls::signal,
             inboxChanged = inAppCalls::inboxChanged
         )
-        if (inAppMgr != null) {
+        if (newInAppManager != null) {
             val application = app as? Application
             if (application == null) {
                 KiroraLogger.w("In-app messages need the app's Application context, so none will show")
             } else {
-                inAppMgr.presenter = InAppScreens(application, screensClient(inAppMgr), { processLifecycle() }, context.activity() ?: ResumedActivity.get())
+                newInAppManager.presenter = InAppScreens(application, screensClient(newInAppManager), { processLifecycle() }, context.activity() ?: ResumedActivity.get())
             }
-            inAppCalls.start(inAppMgr, this.options.inboxTheme, keepsUser = carriedUser != null)
+            inAppCalls.start(newInAppManager, this.options.inboxTheme, keepsUser = carriedUser != null)
         } else {
             // Off in this app now: an earlier version or build may have saved a user's messages here.
             inAppLeftovers = InAppLeftovers(InAppManager.directory(app, namespace), identity, scope, environment.io, ::trackingAllowed, environment.clock)
@@ -512,14 +515,14 @@ public class Kirora internal constructor(
 
         val apiUrl = this.options.apiUrl
         val pushOptions = this.options.push
-        val netMon = KiroraNetworkMonitor(app) {
-            batchMgr.onNetworkAvailable()
+        val newNetworkMonitor = KiroraNetworkMonitor(app) {
+            newBatchManager.onNetworkAvailable()
             opens.onNetworkAvailable()
-            pushMgr.onNetworkAvailable()
-            inAppMgr?.networkAvailable()
+            newPushManager.onNetworkAvailable()
+            newInAppManager?.networkAvailable()
         }
-        netMon.start()
-        networkMonitor = netMon
+        newNetworkMonitor.start()
+        networkMonitor = newNetworkMonitor
 
         isInitialized = true
         // Off the caller's thread (often the main one, in Application.onCreate): everything read
@@ -543,7 +546,7 @@ public class Kirora internal constructor(
                 globalPrefs.saveApiUrl(apiUrl)
                 opens.forgetUnusedSpacing()
                 // Sign-outs a previous process couldn't finish detaching.
-                pushMgr.resumePendingDetaches()
+                newPushManager.resumePendingDetaches()
             } catch (e: Exception) {
                 KiroraLogger.e("Kirora startup work failed", e)
             } finally {
@@ -553,7 +556,7 @@ public class Kirora internal constructor(
         // Watches the app's lifecycle, after the reads above are under way: a start already in
         // progress is replayed at once, on this thread.
         sessionManager?.start()
-        inAppMgr?.start()
+        newInAppManager?.start()
         if (carriedUser != null) {
             identity.restore(carriedUser)
             scope.launch {
@@ -738,6 +741,8 @@ public class Kirora internal constructor(
                     // With the outgoing user's token, beside the detachment so it doesn't eat its share of the deadline.
                     launch {
                         val flushed = withTimeoutOrNull((deadline - environment.clock()).coerceAtLeast(1L)) {
+                            // What they tracked just before may still be on its way to the queue.
+                            afterQueuedWrites()
                             batchManager?.flushAs(user)
                             true
                         } != null
@@ -1577,8 +1582,13 @@ public class Kirora internal constructor(
     public suspend fun setPushConsent(granted: Boolean) {
         setupError?.let { throw KiroraError(it) }
         if (destroyed) throw KiroraError("this Kirora client was destroyed: nothing was recorded")
-        identity.settled()
-        consentCalls.withLock { recordPushConsent(granted) }
+        // Whoever it was made by, even if someone else has signed in by the time it's sent.
+        val caller = identity.userForThisCall()
+        // Its place among the choices is taken before anything waits, so an older one never comes last.
+        consentCalls.withLock {
+            val user = caller() ?: throw KiroraError("setPushConsent needs a signed-in user: call identify() first")
+            withContext(environment.io) { recordPushConsent(granted, user) }
+        }
     }
 
     /**
@@ -1593,9 +1603,8 @@ public class Kirora internal constructor(
     /** One push-consent call at a time, so the saved value is the one Kirora applied last. */
     private val consentCalls = Mutex()
 
-    /** [granted] for [who], with their token; the user signed in now when null. */
-    private suspend fun recordPushConsent(granted: Boolean, who: SignedInUser? = null) {
-        val user = who ?: identity.user ?: throw KiroraError("setPushConsent needs a signed-in user: call identify() first")
+    /** [granted] for [user], with their token. */
+    private suspend fun recordPushConsent(granted: Boolean, user: SignedInUser) {
         val api = apiService ?: throw KiroraError("Kirora is not set up")
         val response = try {
             identity.authorized(user) { api.updatePushConsent(PushConsentRequest(granted), it) }
@@ -1621,7 +1630,8 @@ public class Kirora internal constructor(
     /** [setPushConsent] for callers outside coroutines; [onResult] gets null once recorded, or the error. */
     @JvmOverloads
     public fun setPushConsentAsync(granted: Boolean, onResult: ((KiroraError?) -> Unit)? = null) {
-        callbackScope.launch {
+        // At once, so a sign-out or sign-in called after it can't come first.
+        callbackScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val error = try {
                 setPushConsent(granted)
                 null
@@ -1855,6 +1865,7 @@ public class Kirora internal constructor(
         return parsed.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
     }
 
+    @VisibleForTesting
     internal val databaseForTesting: KiroraDatabase?
         get() = database
 
@@ -2167,6 +2178,7 @@ public class Kirora internal constructor(
             withContext(queueWork) { queueOrder.withLock { block() } }
 
         /** Holds the event queue until [release] completes, for tests. */
+        @VisibleForTesting
         internal fun holdQueueForTesting(release: CountDownLatch) {
             queueWrites.launchInQueue { release.await() }
         }
@@ -2187,11 +2199,13 @@ public class Kirora internal constructor(
         private class PendingChoice(val granted: Boolean)
 
         /** Holds tracking-choice writes until [release] completes, for tests. */
+        @VisibleForTesting
         internal fun holdConsentWritesForTesting(release: CountDownLatch) {
             lastConsentWrite = consentWrites.launch { release.await() }
         }
 
         /** Waits for tracking-choice writes already started, for tests. */
+        @VisibleForTesting
         internal suspend fun awaitConsentSavedForTesting() {
             lastConsentWrite?.join()
         }
@@ -2210,6 +2224,7 @@ public class Kirora internal constructor(
         @Volatile
         internal var refreshRetryMs = 15_000L
 
+        @VisibleForTesting
         internal fun resetForTesting() {
             active?.destroy()
             active = null

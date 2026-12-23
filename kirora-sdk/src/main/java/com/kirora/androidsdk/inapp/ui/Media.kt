@@ -98,6 +98,7 @@ import com.kirora.androidsdk.inapp.Size
 import com.kirora.androidsdk.ui.activity
 import com.kirora.androidsdk.utils.AppLifecycle
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 // ---- image (format 6.5) ----------------------------------------------------------------------
 
@@ -113,13 +114,13 @@ private sealed class Loaded {
 /**
  * A picture's drawn size, from the message alone: the same before its file loads, after, and
  * whatever the file's real size (format 6.5). Compose would otherwise size a column that fits its
- * content by the file. In pixels: as wide as the space up to [most] (null: all of it) and [fixedHeight]
+ * content by the file. In pixels: as wide as the space up to [maxPictureWidth] (null: all of it) and [fixedHeight]
  * high, or in the proportions of [width] by [height].
  */
-private data class PictureSize(val most: Int?, val fixedHeight: Int?, val width: Int, val height: Int) : LayoutModifier {
+private data class PictureSize(val maxPictureWidth: Int?, val fixedHeight: Int?, val width: Int, val height: Int) : LayoutModifier {
     private fun heightFor(drawn: Int) = fixedHeight ?: (drawn.toLong() * height / width).toInt()
 
-    private fun widthIn(space: Int) = if (space == Constraints.Infinity) most ?: width else minOf(space, most ?: space)
+    private fun widthIn(space: Int) = if (space == Constraints.Infinity) maxPictureWidth ?: width else minOf(space, maxPictureWidth ?: space)
 
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
         var drawnWidth = widthIn(constraints.maxWidth)
@@ -136,7 +137,7 @@ private data class PictureSize(val most: Int?, val fixedHeight: Int?, val width:
     override fun IntrinsicMeasureScope.minIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int) = 0
 
     // One that fills takes the width its neighbours give the column, as on the web.
-    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int) = most ?: 0
+    override fun IntrinsicMeasureScope.maxIntrinsicWidth(measurable: IntrinsicMeasurable, height: Int) = maxPictureWidth ?: 0
     override fun IntrinsicMeasureScope.minIntrinsicHeight(measurable: IntrinsicMeasurable, width: Int) = heightFor(widthIn(width))
     override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurable: IntrinsicMeasurable, width: Int) = heightFor(widthIn(width))
 }
@@ -161,12 +162,12 @@ internal fun MessageImage(image: Component.Image, modifier: Modifier) {
         else -> Alignment.CenterStart
     }
     Box(modifier, contentAlignment = alignment) {
-        val most = when (val width = image.displayWidth) {
+        val maxPictureWidth = when (val width = image.displayWidth) {
             is Size.Units -> with(density) { width.value.dp.roundToPx() }
             is Size.Fit -> with(density) { image.width.dp.roundToPx() }
             is Size.Fill -> null
         }
-        val size = with(density) { PictureSize(most, image.displayHeight?.dp?.roundToPx(), image.width.dp.roundToPx(), image.height.dp.roundToPx()) }
+        val size = with(density) { PictureSize(maxPictureWidth, image.displayHeight?.dp?.roundToPx(), image.width.dp.roundToPx(), image.height.dp.roundToPx()) }
         var drawn = Modifier.then(size)
             .box(palette, image.borderRadius, null, null, image.borderColor, image.effects)
         val actions = image.actions
@@ -211,7 +212,7 @@ internal fun MessageImage(image: Component.Image, modifier: Modifier) {
 // ---- video (format 6.11) ---------------------------------------------------------------------
 
 /** The customer asked for less motion, or the device saves data: nothing starts by itself (format 6.11, 12.2). */
-internal fun calm(context: Context): Boolean {
+internal fun prefersReducedMotion(context: Context): Boolean {
     val reduced = runCatching { Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f }.getOrDefault(false)
     val saving = runCatching {
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -246,7 +247,7 @@ internal fun MessageVideo(video: Component.Video, modifier: Modifier) {
         }
     // Autoplay, silent, only for a file, only at least half in view, never after a pause, never when calm (format 6.11).
     // Android 7's player always takes the sound from other apps, silent or not, so there it waits to be played.
-    val autoplay = video.autoplay && video.fileUrl != null && !pausedByCustomer && !failed && !calm(context) &&
+    val autoplay = video.autoplay && video.fileUrl != null && !pausedByCustomer && !failed && !prefersReducedMotion(context) &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
     LaunchedEffect(autoplay, halfVisible) {
         if (autoplay && halfVisible) started = true
@@ -746,16 +747,27 @@ internal fun HtmlDocument(html: Component.Html, modifier: Modifier) {
                 setBackgroundColor(android.graphics.Color.TRANSPARENT)
                 contentDescription = html.title
                 addJavascriptInterface(object {
+                    private val waitingActions = AtomicInteger()
+                    private val waitingHeight = AtomicInteger(NO_HEIGHT)
+
                     @JavascriptInterface
                     fun perform(json: String) {
+                        // A script that calls it without end mustn't keep the app's main thread busy.
+                        if (waitingActions.get() >= HTML_WAITING_ACTIONS) return
+                        waitingActions.incrementAndGet()
                         val tapped = usedJustNow
                         val action = runCatching { JsonParser.parseString(json) }.getOrNull()
-                        post { latestDisplay.htmlAction(html.id, action, tapped) }
+                        post {
+                            waitingActions.decrementAndGet()
+                            latestDisplay.htmlAction(html.id, action, tapped)
+                        }
                     }
 
                     @JavascriptInterface
                     fun height(value: Int) {
-                        post { contentHeight = with(density) { value.dp.roundToPx() } }
+                        // Only the latest counts, set once for any that came meanwhile.
+                        if (waitingHeight.getAndSet(value.coerceIn(0, HTML_MAX_HEIGHT)) != NO_HEIGHT) return
+                        post { contentHeight = with(density) { waitingHeight.getAndSet(NO_HEIGHT).dp.roundToPx() } }
                     }
                 }, "KiroraBridge")
                 webViewClient = object : WebViewClient() {
@@ -797,18 +809,53 @@ internal fun HtmlDocument(html: Component.Html, modifier: Modifier) {
     )
 }
 
+/**
+ * Reports the document's height, and again as it changes: where its lowest element ends, as one
+ * whose page is as tall as its view (`height: 100%`) would stay as short as that starts. What an
+ * element's `overflow` hides doesn't count, such as a closed section; the page's own does.
+ *
+ * One sized by its view (`100vh`) and a little more would grow for ever, by as much each time its
+ * view does: it stops after three. One shorter only because its view is (`90vh`) would shrink for
+ * ever, so that isn't reported.
+ */
+private const val HEIGHT_SCRIPT = "addEventListener('load',function(){" +
+    "var viewChanged=false,width=innerWidth,shown=0,grew=0,echoes=0;" +
+    "var report=function(){" +
+    "var page=document.documentElement,lowest=0;" +
+    "(function measure(element,limit){" +
+    "var end=Math.min(limit,element.getBoundingClientRect().bottom+scrollY);lowest=Math.max(lowest,end);" +
+    "var hides=element!==page&&element!==document.body&&getComputedStyle(element).overflowY!=='visible';" +
+    "for(var child of element.children)measure(child,hides?end:limit);" +
+    "})(page,1/0);" +
+    "var height=Math.min(page.scrollHeight,Math.ceil(lowest)),growth=height-shown;" +
+    // Within 1, as the view's height is rounded to whole pixels.
+    "echoes=(viewChanged||echoes>2)&&growth>0&&Math.abs(growth-grew)<=1?echoes+1:0;" +
+    "if((height>0||shown>0)&&echoes<3&&!(viewChanged&&growth<0)){shown=height;grew=growth;KiroraBridge.height(height);}};" +
+    "report();" +
+    "addEventListener('resize',function(){viewChanged=width===innerWidth;width=innerWidth;" +
+    "requestAnimationFrame(function(){setTimeout(function(){viewChanged=false;});});});" +
+    "if(window.ResizeObserver){new ResizeObserver(report).observe(document.documentElement);}});"
+
 /** The document with its content policy first, and the bridge and height report added. */
 internal fun sandboxed(document: String): String {
     val head = "<meta http-equiv=\"Content-Security-Policy\" content=\"$CONTENT_POLICY\">" +
         "<script>window.kirora={perform:function(a){KiroraBridge.perform(JSON.stringify(a));}};" +
-        "addEventListener('load',function(){var r=function(){KiroraBridge.height(Math.ceil(document.documentElement.getBoundingClientRect().height));};r();" +
-        "if(window.ResizeObserver){new ResizeObserver(r).observe(document.documentElement);}});</script>"
+        HEIGHT_SCRIPT + "</script>"
     // First, before anything of the document's own: the parser puts it in the head, so the policy
-    // holds before any of the document's scripts run. After a doctype only, which must stay first.
-    val doctype = Regex("^\\uFEFF?\\s*<!doctype[^>]*>", RegexOption.IGNORE_CASE).find(document)
-    val at = doctype?.range?.last?.plus(1) ?: 0
-    return document.substring(0, at) + head + document.substring(at)
+    // holds before any of the document's scripts run. After a doctype only, which must stay first:
+    // one with none gets the usual one, or it would be laid out by the rules of old pages.
+    val doctype = Regex("^\\uFEFF?\\s*<!doctype[^>]*>", RegexOption.IGNORE_CASE).find(document)?.value
+        ?: return "<!doctype html>$head$document"
+    return doctype + head + document.removePrefix(doctype)
 }
+
+/** How many actions of a document may wait for the main thread at once; any more are ignored. */
+private const val HTML_WAITING_ACTIONS = 20
+
+private const val NO_HEIGHT = -1
+
+/** As tall as a document may be, in dp: the most the format lets one ask for. */
+private const val HTML_MAX_HEIGHT = 2_000
 
 /** The largest image or font custom HTML may load. */
 private const val HTML_ASSET_MAX = 2L shl 20
