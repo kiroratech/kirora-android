@@ -122,6 +122,15 @@ internal class HtmlDeviceTest {
         assertTrue("was $height", height in 118..122)
     }
 
+    /** Opened first, as the browser keeps the size its content had. */
+    @Test
+    fun aDetailsSectionThatClosesTakesNoRoom() {
+        val section = """<details id="d" open><summary style="height:20px">More</summary><p style="height:200px;margin:0">Closed</p></details>"""
+        val close = "<script>setTimeout(function(){document.getElementById('d').open=false},800)</script>"
+        val height = heightOf("<!doctype html><html><body style=\"margin:0\">$box$section$close</body></html>", 138..142)
+        assertTrue("was $height", height in 138..142)
+    }
+
     @Test
     fun aDocumentWhosePageFillsItsViewIsAsTallAsItsContent() {
         val height = heightOf("<!doctype html><html><head><style>html,body{height:100%;margin:0}</style></head><body>$box</body></html>", 118..122)

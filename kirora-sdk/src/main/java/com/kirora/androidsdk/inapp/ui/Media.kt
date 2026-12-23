@@ -824,7 +824,9 @@ private const val HEIGHT_SCRIPT = "addEventListener('load',function(){" +
     "var page=document.documentElement,lowest=0;" +
     "(function measure(element,limit){" +
     "var end=Math.min(limit,element.getBoundingClientRect().bottom+scrollY);lowest=Math.max(lowest,end);" +
-    "var hides=element!==page&&element!==document.body&&getComputedStyle(element).overflowY!=='visible';" +
+    // A closed <details> still gives its hidden content a size.
+    "var hides=element!==page&&element!==document.body&&(getComputedStyle(element).overflowY!=='visible'||" +
+    "element.tagName==='DETAILS'&&!element.open);" +
     "for(var child of element.children)measure(child,hides?end:limit);" +
     "})(page,1/0);" +
     "var height=Math.min(page.scrollHeight,Math.ceil(lowest)),growth=height-shown;" +
