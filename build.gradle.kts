@@ -29,6 +29,8 @@ subprojects {
             inputClassesDirs.from(compile.flatMap { it.destinationDirectory })
             runtimeClasspath.from(validatorClasspath)
             outputApiFile.set(layout.buildDirectory.file("api/${project.name}.api"))
+            // Lambdas the Compose compiler keeps in a class of its own: not API anyone calls.
+            ignoredClasses.addAll(listOf("KiroraInboxButtonKt", "KiroraInboxKt").map { "com.kirora.androidsdk.ui.ComposableSingletons\$$it" })
         }
         tasks.register<kotlinx.validation.KotlinApiCompareTask>("apiCheck") {
             group = "verification"

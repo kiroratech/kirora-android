@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 
@@ -41,6 +42,8 @@ internal abstract class KiroraTestBase {
 
     @After
     fun baseTearDown() {
+        // Robolectric clears the queue that saves preferences between tests: a save cut off there never ends.
+        runBlocking { withTimeout(10_000) { Kirora.awaitConsentSavedForTesting() } }
         Kirora.resetForTesting()
     }
 
@@ -51,7 +54,7 @@ internal abstract class KiroraTestBase {
         clock: () -> Long = System::currentTimeMillis
     ): Kirora {
         // A restart reads what the previous client saved.
-        runBlocking { Kirora.awaitConsentSavedForTesting() }
+        runBlocking { withTimeout(10_000) { Kirora.awaitConsentSavedForTesting() } }
         val kirora = Kirora(context, options, KiroraEnvironment(clock = clock, pushBridge = bridge, apiService = fake))
         runBlocking {
             kirora.awaitReady()

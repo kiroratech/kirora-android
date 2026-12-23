@@ -3,6 +3,56 @@
 All notable changes to the Kirora Android SDK are recorded here. Each entry says whether apps
 need to do anything to upgrade.
 
+## 0.2.0 (unreleased)
+
+### Added
+- **In-app messages and the inbox.** Modals, banners, full-screen messages, tooltips, inline
+  messages and surveys from your workspace, drawn with Jetpack Compose, and an inbox with an
+  unread count. They show only to a signed-in user and follow the workspace's in-app setting.
+  New: `KiroraPlacement` and `KiroraPlacementView`, `KiroraInboxButton` and
+  `KiroraInboxButtonView`, `KiroraInbox` and `KiroraInboxView` (the inbox in your own screen),
+  `Modifier.kiroraElement` and `KiroraElements.setElementId`, `openInbox()`, `closeInbox()`,
+  `setInboxTheme()`, `addInboxListener`, `getInboxMessages()`, `fetchNextInboxPage()`,
+  `openInboxMessage()`, `markInboxMessageRead()`, `markAllInboxMessagesRead()`,
+  `deleteInboxMessage()`, `addInAppListener`, `pauseInApp()`, `resumeInApp()` and `showMessage()`,
+  and the methods that remove those listeners. New options: `inApp`, `allowCustomHtml`,
+  `handleInAppAction`, `linkSchemes` and `inboxTheme`. See "In-app messages and the inbox" in the
+  README. **Action:** in-app messages are on by default and follow your workspace's setting. To keep
+  them off in this app, pass `inApp = KiroraInAppOptions(enabled = false)`.
+- **`KiroraOptions.Builder`**, for Java apps: set only the options you need.
+- **`AuthenticationFailureReason`**, the name our other SDKs use for `AuthFailureReason`. In Kotlin you
+  can use either name; Java apps keep using `AuthFailureReason`.
+- **Dependencies:** Jetpack Compose UI and foundation (no Material), AndroidX Activity and AndroidX
+  Startup. Compose UI is part of the public API, so it's on your compile classpath. If your app uses
+  an older Compose version, Gradle raises it to the SDK's.
+
+### Changed
+- **Links open only screens that accept browsable links**, for push links too: an activity needs
+  `<category android:name="android.intent.category.BROWSABLE" />` in its intent filter, as for
+  a link from a web page. A screen the app keeps internal can no longer be opened by a link.
+  **Action:** add the category to the intent filter of any screen your push links open. Intent
+  filters for app links and custom schemes usually include it already.
+- `handleDeepLink` is also called for in-app and inbox message links.
+
+### Fixed
+- **Signing out behind a Wi-Fi sign-in page.** If the page answered in Kirora's place, the SDK
+  stopped trying to remove the user's push registration, so the device could still get their
+  notifications. It now tries again for up to 24 hours, until Kirora itself answers.
+  **Action:** none.
+- **Events tracked just before `logout()`.** An event tracked right before a sign-out could be
+  dropped instead of sent. The sign-out now waits for it, within its 5-second limit.
+  **Action:** none.
+- **`setPushEnabled()` during a slow sign-in.** The choice was saved only after the sign-in ended, so
+  closing the app before then lost it, and a device with push turned off could keep getting pushes.
+  It's now saved at once, and the next start finishes turning push off if the app was closed first.
+  Of several quick calls, the last one now always wins. Turning push off also removes a
+  registration left by an earlier user of the device.
+  **Action:** none.
+- **`setPushConsent()` just before a change of user.** If the user signed out and someone else signed
+  in before the call finished, the choice could be recorded for the new user. It's now always recorded
+  for the user it was made for, or the call fails.
+  **Action:** none.
+
 ## 0.1.0 (2026-11-23)
 
 ### Changed (public API, before 1.0)

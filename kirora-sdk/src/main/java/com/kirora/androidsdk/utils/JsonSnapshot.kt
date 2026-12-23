@@ -74,12 +74,12 @@ internal object JsonSnapshot {
             if (array != null) {
                 return JsonArray().also { a -> array.forEach { a.add(copy(it, ancestors, depth + 1)) } }
             }
-            val obj = JsonObject()
+            val copied = JsonObject()
             (value as Map<*, *>).forEach { (key, member) ->
                 if (key !is String) throw NotJsonError("a map key that is not a string")
-                obj.add(key, copy(member, ancestors, depth + 1))
+                copied.add(key, copy(member, ancestors, depth + 1))
             }
-            return obj
+            return copied
         } finally {
             ancestors.remove(value)
         }
@@ -92,9 +92,9 @@ internal object JsonSnapshot {
     }
 
     /** A detached Kotlin copy of a JSON object, for `beforeSend`. */
-    fun toMap(obj: JsonObject): Map<String, Any?> {
+    fun toMap(json: JsonObject): Map<String, Any?> {
         val map = LinkedHashMap<String, Any?>()
-        obj.entrySet().forEach { (key, value) -> map[key] = toValue(value) }
+        json.entrySet().forEach { (key, value) -> map[key] = toValue(value) }
         return map
     }
 

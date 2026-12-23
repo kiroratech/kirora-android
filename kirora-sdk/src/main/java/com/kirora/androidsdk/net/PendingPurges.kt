@@ -57,7 +57,7 @@ internal class PendingPurges(
             load()?.let { text ->
                 val json = JSONObject(text)
                 all = json.optBoolean(ALL)
-                json.optJSONArray(OWNERS)?.let { o -> for (i in 0 until o.length()) owners.add(o.getString(i)) }
+                json.optJSONArray(OWNERS)?.let { saved -> for (i in 0 until saved.length()) owners.add(saved.getString(i)) }
             }
         } catch (e: Exception) {
             KiroraLogger.e("Kirora couldn't read the deletions it still owes", e)

@@ -44,11 +44,11 @@ internal class EventStore(
 
     /** Adds [event]; returns how many old events were dropped to stay within the budgets. */
     suspend fun add(event: EventEntity): Int {
-        val d = dao
-        if (d != null && purges.settle(d)) {
+        val openDao = dao
+        if (openDao != null && purges.settle(openDao)) {
             try {
                 moveMemoryToDisk()
-                return d.insertAndTrim(event, MAX_EVENTS, MAX_BYTES)
+                return openDao.insertAndTrim(event, MAX_EVENTS, MAX_BYTES)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -97,7 +97,7 @@ internal class EventStore(
 
     suspend fun release(owner: String, keys: List<String>) {
         if (keys.isEmpty()) return
-        room(Unit) { d -> keys.chunked(CHUNK).forEach { d.release(owner, it) } }
+        room(Unit) { openDao -> keys.chunked(CHUNK).forEach { openDao.release(owner, it) } }
         val set = keys.toSet()
         memoryLock.withLock {
             memory.replaceAll { e -> if (e.owner == owner && e.idempotencyKey in set) e.copy(owner = null) else e }
@@ -110,7 +110,7 @@ internal class EventStore(
         val set = keys.toSet()
         // Held only in memory (the database failing): gone once removed here, whatever Room says.
         if (removeFromMemory { it.idempotencyKey in set } == set.size) return true
-        return dao == null || room(false) { d -> keys.chunked(CHUNK).forEach { d.deleteByKeys(it) }; true }
+        return dao == null || room(false) { openDao -> keys.chunked(CHUNK).forEach { openDao.deleteByKeys(it) }; true }
     }
 
     /** Drops [owner]'s events. One Room refuses to delete is owed, and never read again until deleted. */
@@ -132,7 +132,7 @@ internal class EventStore(
 
     suspend fun clearUnnamedExcept(current: String): Int {
         val stored = room(0) { it.deleteUnnamedExcept(current) }
-        return stored + removeFromMemory { val o = it.owner; o != null && o != current && o.startsWith(SignedInUser.UNNAMED_SUBJECT) }
+        return stored + removeFromMemory { val owner = it.owner; owner != null && owner != current && owner.startsWith(SignedInUser.UNNAMED_SUBJECT) }
     }
 
     /** Drops every event. One Room refuses to delete is owed, and never read again until deleted. */
@@ -151,10 +151,10 @@ internal class EventStore(
 
     /** Once Room takes writes again, the events held in memory join it, oldest first. */
     private suspend fun moveMemoryToDisk() {
-        val d = dao ?: return
+        val openDao = dao ?: return
         memoryLock.withLock {
             if (memory.isEmpty()) return
-            d.insertAll(memory.toList())
+            openDao.insertAll(memory.toList())
             memory.clear()
         }
     }
@@ -177,10 +177,10 @@ internal class EventStore(
      * a deletion is still owed (what it covers must not be read).
      */
     private suspend fun <T> room(fallback: T, block: suspend (EventDao) -> T): T {
-        val d = dao ?: return fallback
+        val openDao = dao ?: return fallback
         return try {
-            if (!purges.settle(d)) return fallback
-            block(d)
+            if (!purges.settle(openDao)) return fallback
+            block(openDao)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

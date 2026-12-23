@@ -1,8 +1,11 @@
 package com.kirora.androidsdk
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -11,12 +14,25 @@ import com.kirora.androidsdk.db.EventEntity
 import com.kirora.androidsdk.db.KiroraDatabase
 import com.kirora.androidsdk.identity.Identity
 import com.kirora.androidsdk.identity.SignedInUser
+import com.kirora.androidsdk.inapp.Allowed
+import com.kirora.androidsdk.inapp.InAppCalls
+import com.kirora.androidsdk.inapp.InAppLeftovers
+import com.kirora.androidsdk.inapp.InAppManager
+import com.kirora.androidsdk.inapp.InAppSession
+import com.kirora.androidsdk.inapp.ui.InAppScreens
+import com.kirora.androidsdk.inapp.ui.ScreensClient
 import com.kirora.androidsdk.model.AuthFailureReason
 import com.kirora.androidsdk.model.BeforeSendEvent
 import com.kirora.androidsdk.model.EventDropReason
 import com.kirora.androidsdk.model.KiroraApiError
 import com.kirora.androidsdk.model.KiroraContext
 import com.kirora.androidsdk.model.KiroraError
+import com.kirora.androidsdk.model.KiroraInAppAction
+import com.kirora.androidsdk.model.KiroraInAppEvent
+import com.kirora.androidsdk.model.KiroraInboxButtonType
+import com.kirora.androidsdk.model.KiroraInboxMessage
+import com.kirora.androidsdk.model.KiroraInboxState
+import com.kirora.androidsdk.model.KiroraInboxTheme
 import com.kirora.androidsdk.model.KiroraOptions
 import com.kirora.androidsdk.model.KiroraState
 import com.kirora.androidsdk.model.PushPermission
@@ -40,6 +56,8 @@ import com.kirora.androidsdk.push.PushDisplayConfig
 import com.kirora.androidsdk.push.PushListeners
 import com.kirora.androidsdk.push.PushTarget
 import com.kirora.androidsdk.session.SessionManager
+import com.kirora.androidsdk.ui.ResumedActivity
+import com.kirora.androidsdk.ui.activity
 import com.kirora.androidsdk.utils.AppLifecycle
 import com.kirora.androidsdk.utils.GlobalPreferences
 import com.kirora.androidsdk.utils.JsonSnapshot
@@ -50,7 +68,9 @@ import com.kirora.androidsdk.utils.KiroraPreferences
 import com.kirora.androidsdk.utils.NotJsonError
 import com.kirora.androidsdk.utils.RegistrationDetails
 import com.kirora.androidsdk.utils.SdkInfo
+import com.kirora.androidsdk.utils.askWrapper
 import com.kirora.androidsdk.utils.toApiError
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -167,6 +187,9 @@ public class Kirora internal constructor(
     @Volatile
     private var networkMonitor: KiroraNetworkMonitor? = null
 
+    /** With in-app off in this app: what it saved while it was on. */
+    private var inAppLeftovers: InAppLeftovers? = null
+
     internal val identity = Identity(options.fetchUserToken, environment.clock)
 
     /** Events a sign-in adopted, given back if Kirora refuses that user's token before accepting it once. */
@@ -211,11 +234,16 @@ public class Kirora internal constructor(
     @Volatile
     private var foregroundRefresh: Job? = null
 
-
     private val scope = CoroutineScope(SupervisorJob() + environment.io)
 
     /** For the callback forms: still runs after [destroy], so every callback is answered. */
     private val callbackScope = CoroutineScope(SupervisorJob() + environment.io)
+
+    /** The in-app and inbox methods. Before `init`, which starts work that uses it. */
+    private val inAppCalls = InAppCalls(identity, scope, callbackScope) { setupError }
+
+    /** In-app messages and the inbox; null when the app turned them off (`inApp`). */
+    internal val inApp: InAppManager? get() = inAppCalls.manager
 
     private val readiness = CompletableDeferred<Unit>()
 
@@ -292,6 +320,7 @@ public class Kirora internal constructor(
     private val dropped = AtomicLong()
 
     /** Events Kirora has given up on since this instance started, whatever the reason. */
+    @VisibleForTesting
     internal val droppedEventCount: Long
         get() = dropped.get()
 
@@ -387,7 +416,7 @@ public class Kirora internal constructor(
         )
         apiService = api
 
-        val batchMgr = KiroraBatchManager(
+        val newBatchManager = KiroraBatchManager(
             store = queue,
             apiService = api,
             scope = scope,
@@ -399,9 +428,9 @@ public class Kirora internal constructor(
             serverHold = ServerHold.stored(prefs, "events"),
             clock = environment.clock
         )
-        batchManager = batchMgr
+        batchManager = newBatchManager
 
-        val pushMgr = KiroraPushManager(
+        val newPushManager = KiroraPushManager(
             context = app,
             preferences = prefs,
             global = globalPrefs,
@@ -416,7 +445,7 @@ public class Kirora internal constructor(
             onAuthFailure = ::reportAuthFailure,
             clock = environment.clock
         )
-        pushManager = pushMgr
+        pushManager = newPushManager
 
         val opens = KiroraAppOpenReporter(
             daoProvider = { db.value?.appOpenDao() },
@@ -424,7 +453,7 @@ public class Kirora internal constructor(
             apiService = { apiService },
             scope = scope,
             identity = identity,
-            registeredPushAppId = pushMgr::registeredPushAppId,
+            registeredPushAppId = newPushManager::registeredPushAppId,
             trackingAllowed = ::trackingAllowed,
             onAuthFailure = ::reportAuthFailure,
             persistSpacing = this.options.trackSessions,
@@ -452,15 +481,48 @@ public class Kirora internal constructor(
             whenStartedUp = ::inVisitOrder
         )
 
+        val inAppOptions = this.options.inApp
+        val newInAppManager = if (!inAppOptions.enabled) null else InAppManager(
+            directory = InAppManager.directory(app, namespace),
+            api = { apiService },
+            identity = identity,
+            scope = scope,
+            io = environment.io,
+            clock = environment.clock,
+            trackingAllowed = ::trackingAllowed,
+            onAuthFailure = ::reportAuthFailure,
+            processLifecycle = { processLifecycle() },
+            startPaused = inAppOptions.startPaused,
+            appVersion = { provider.app.version.ifBlank { null } },
+            timing = environment.inAppTiming,
+            allowed = { Allowed(html = this.options.allowCustomHtml, push = this.options.push != null) },
+            signal = inAppCalls::signal,
+            inboxChanged = inAppCalls::inboxChanged
+        )
+        if (newInAppManager != null) {
+            val application = app as? Application
+            if (application == null) {
+                KiroraLogger.w("In-app messages need the app's Application context, so none will show")
+            } else {
+                newInAppManager.presenter = InAppScreens(application, screensClient(newInAppManager), { processLifecycle() }, context.activity() ?: ResumedActivity.get())
+            }
+            inAppCalls.start(newInAppManager, this.options.inboxTheme, keepsUser = carriedUser != null)
+        } else {
+            // Off in this app now: an earlier version or build may have saved a user's messages here.
+            inAppLeftovers = InAppLeftovers(InAppManager.directory(app, namespace), identity, scope, environment.io, ::trackingAllowed, environment.clock)
+                .apply { clean() }
+        }
+
         val apiUrl = this.options.apiUrl
         val pushOptions = this.options.push
-        val netMon = KiroraNetworkMonitor(app) {
-            batchMgr.onNetworkAvailable()
+        val newNetworkMonitor = KiroraNetworkMonitor(app) {
+            newBatchManager.onNetworkAvailable()
             opens.onNetworkAvailable()
-            pushMgr.onNetworkAvailable()
+            newPushManager.onNetworkAvailable()
+            newInAppManager?.networkAvailable()
         }
-        netMon.start()
-        networkMonitor = netMon
+        newNetworkMonitor.start()
+        networkMonitor = newNetworkMonitor
 
         isInitialized = true
         // Off the caller's thread (often the main one, in Application.onCreate): everything read
@@ -484,7 +546,7 @@ public class Kirora internal constructor(
                 globalPrefs.saveApiUrl(apiUrl)
                 opens.forgetUnusedSpacing()
                 // Sign-outs a previous process couldn't finish detaching.
-                pushMgr.resumePendingDetaches()
+                newPushManager.resumePendingDetaches()
             } catch (e: Exception) {
                 KiroraLogger.e("Kirora startup work failed", e)
             } finally {
@@ -494,6 +556,7 @@ public class Kirora internal constructor(
         // Watches the app's lifecycle, after the reads above are under way: a start already in
         // progress is replayed at once, on this thread.
         sessionManager?.start()
+        newInAppManager?.start()
         if (carriedUser != null) {
             identity.restore(carriedUser)
             scope.launch {
@@ -585,6 +648,9 @@ public class Kirora internal constructor(
             }
         }
         scheduleTokenRefresh(user)
+        // Its stream opens now, if the app is in the foreground; another user's session ends first.
+        inApp?.signedIn(user)
+        identity.nowApplied(user)
         val queue = store
         if (queue != null) {
             try {
@@ -657,7 +723,8 @@ public class Kirora internal constructor(
         val ended = identity.end()
         val user = ended.user
         // Before anything waits: a sign-in made meanwhile must not have its state cleared by this one.
-        if (user != null) signOutLocally(user)
+        if (user != null) signOutLocally(user) else inApp?.signedOutWithNobody()
+        inAppLeftovers?.signedOut()
         try {
             // Side by side, each started at once ([now]): the drop takes its place in the queue ahead
             // of any later sign-in's adoption, and the detachment is captured (and kept on the device)
@@ -674,6 +741,8 @@ public class Kirora internal constructor(
                     // With the outgoing user's token, beside the detachment so it doesn't eat its share of the deadline.
                     launch {
                         val flushed = withTimeoutOrNull((deadline - environment.clock()).coerceAtLeast(1L)) {
+                            // What they tracked just before may still be on its way to the queue.
+                            afterQueuedWrites()
                             batchManager?.flushAs(user)
                             true
                         } != null
@@ -733,6 +802,8 @@ public class Kirora internal constructor(
         foregroundRefresh = null
         inVisitOrder { sessionManager?.reset() }
         preferences?.clearUserData()
+        // The stream closes, what is on screen goes, and their held messages and unsent reports are forgotten.
+        inApp?.signedOut(user)
     }
 
     /** After the flush: what is left of [user]'s is dropped, so it never goes as the next user. */
@@ -858,6 +929,22 @@ public class Kirora internal constructor(
             trackInternal(name, properties)
         } catch (e: Throwable) {
             KiroraLogger.e("Failed to track an event", e)
+        }
+        // An in-app message may wait for it (format 4.5); whatever the app passed, it can't make track() throw.
+        try {
+            if (!destroyed) inApp?.eventTracked(name, properties)
+        } catch (e: Throwable) {
+            KiroraLogger.d("An event could not be checked against in-app triggers (${e.message})")
+        }
+    }
+
+    /** A message's `track` action: recorded like any event, but never counted for a trigger (format 4.5). */
+    private fun trackFromMessage(name: String, properties: Map<String, Any?>?) {
+        if (inBeforeSend.get() == true) return
+        try {
+            trackInternal(name, properties)
+        } catch (e: Throwable) {
+            KiroraLogger.e("Failed to track a message's event", e)
         }
     }
 
@@ -1104,7 +1191,187 @@ public class Kirora internal constructor(
 
     /** Records a `Screen Viewed` event. Screens are named by the app. */
     public fun trackScreenView(name: String) {
+        // In-app screen rules match the latest name first, so a trigger on the event sees the new screen.
+        try {
+            if (!destroyed) inApp?.screenViewed(name)
+        } catch (e: Throwable) {
+            KiroraLogger.d("The screen could not be passed to in-app messages (${e.message})")
+        }
         track("Screen Viewed", mapOf("name" to name))
+    }
+
+    // ---- In-app messages -------------------------------------------------------------------
+
+    /**
+     * Pauses in-app messages, for a screen where nothing should interrupt, such as checkout.
+     * Nothing new is confirmed or shown; a message already on screen stays, and
+     * messages, recalls, events and delays keep arriving and counting. The inbox works as usual.
+     */
+    public fun pauseInApp() {
+        inApp?.setPaused(true)
+    }
+
+    /** Ends [pauseInApp]: what is ready shows. A restart ends a pause unless the app starts paused. */
+    public fun resumeInApp() {
+        inApp?.setPaused(false)
+    }
+
+    /**
+     * Shows a live in-app campaign's message to the signed-in user now, skipping its audience,
+     * screen rules, frequency and repeats: for a help link or a support agent. Only a campaign set
+     * to show on demand; Kirora refuses others. It runs after the calls made before it
+     * (`identify()`, `logout()`, `pauseInApp()`, `resumeInApp()`), as the user they leave signed in,
+     * and it waits up to 10 seconds for a sign-in and the connection to Kirora. Nothing happens
+     * while in-app is off or paused, or when nobody signs in within that time. Throws a [KiroraError] when
+     * Kirora refuses.
+     */
+    public suspend fun showMessage(campaignId: String) {
+        inAppCalls.showMessage(campaignId)
+    }
+
+    /** [showMessage] for callers outside coroutines; [onResult] gets null once asked, or the error, on the main thread. */
+    @JvmOverloads
+    public fun showMessageAsync(campaignId: String, onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("showMessage", onResult) { showMessage(campaignId) }
+    }
+
+    /**
+     * Hears what happens to in-app messages, on the main thread: shown, clicked,
+     * dismissed and failed, never the answers or the content. It can't change what the SDK does:
+     * links go to `handleDeepLink`, app actions to `handleInAppAction`. An error in it never
+     * affects the message.
+     */
+    public fun addInAppListener(listener: (KiroraInAppEvent) -> Unit) {
+        inAppCalls.addInAppListener(listener)
+    }
+
+    public fun removeInAppListener(listener: (KiroraInAppEvent) -> Unit) {
+        inAppCalls.removeInAppListener(listener)
+    }
+
+    // ---- The inbox ---------------------------------------------------------------------------
+
+    /**
+     * Opens the SDK's inbox panel, for the app's own button. Called while [identify] is under way, it
+     * opens once that user is signed in. Nothing happens when nobody is signed in or in-app is off.
+     */
+    public fun openInbox() {
+        inAppCalls.openInbox()
+    }
+
+    /**
+     * Restyles Kirora's inbox button, panel and list, replacing [KiroraOptions.inboxTheme]: for an app
+     * with its own dark-mode switch, say. What's drawn changes at once, an open panel included.
+     * With null, the inbox goes back to the workspace's theme. An invalid value is left out, with
+     * a warning logged, and the rest still apply. Nothing happens while in-app is off.
+     */
+    public fun setInboxTheme(theme: KiroraInboxTheme?) {
+        inAppCalls.setInboxTheme(theme)
+    }
+
+    /** Closes the SDK's inbox panel, if it's open. */
+    public fun closeInbox() {
+        inAppCalls.closeInbox()
+    }
+
+    /**
+     * Called at once and on every change with the unread count and the messages, newest first,
+     * on the main thread: for a button's count, or the app's own list. An error in it never
+     * affects the inbox.
+     */
+    public fun addInboxListener(listener: (KiroraInboxState) -> Unit) {
+        inAppCalls.addInboxListener(listener)
+    }
+
+    public fun removeInboxListener(listener: (KiroraInboxState) -> Unit) {
+        inAppCalls.removeInboxListener(listener)
+    }
+
+    /** The inbox the SDK holds, newest first. An app drawing its own list shows every title and body whole. */
+    public fun getInboxMessages(): List<KiroraInboxMessage> = inAppCalls.inbox.messages
+
+    /**
+     * Marks an inbox message read or unread, on every device of the user. The first read counts as
+     * the message's open. Throws a [KiroraError] when the call fails, after undoing it here.
+     */
+    public suspend fun markInboxMessageRead(messageId: String, read: Boolean) {
+        inAppCalls.markInboxMessageRead(messageId, read)
+    }
+
+    /** [markInboxMessageRead] for callers outside coroutines; [onResult] gets null when done, or the error, on the main thread. */
+    @JvmOverloads
+    public fun markInboxMessageReadAsync(messageId: String, read: Boolean, onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("markInboxMessageRead", onResult) { markInboxMessageRead(messageId, read) }
+    }
+
+    /** Marks every inbox message read, on every device of the user. Throws a [KiroraError] when the call fails. */
+    public suspend fun markAllInboxMessagesRead() {
+        inAppCalls.markAllInboxMessagesRead()
+    }
+
+    @JvmOverloads
+    public fun markAllInboxMessagesReadAsync(onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("markAllInboxMessagesRead", onResult) { markAllInboxMessagesRead() }
+    }
+
+    /**
+     * Deletes an inbox message on every device of the user. Kirora refuses when the workspace
+     * doesn't allow deleting or the message is transactional: offer Delete only where
+     * [KiroraInboxMessage.deletable] is true. Throws a [KiroraError] when refused.
+     */
+    public suspend fun deleteInboxMessage(messageId: String) {
+        inAppCalls.deleteInboxMessage(messageId)
+    }
+
+    @JvmOverloads
+    public fun deleteInboxMessageAsync(messageId: String, onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("deleteInboxMessage", onResult) { deleteInboxMessage(messageId) }
+    }
+
+    /**
+     * Loads the next older page of the inbox and adds it to the messages held, for your own list
+     * reaching its end; the SDK's panel does the same when scrolled to the bottom. Listeners then
+     * hear the longer list. Nothing happens when [KiroraInboxState.hasMore] is false. Throws a
+     * [KiroraError] when the call fails.
+     */
+    public suspend fun fetchNextInboxPage() {
+        inAppCalls.fetchNextInboxPage()
+    }
+
+    @JvmOverloads
+    public fun fetchNextInboxPageAsync(onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("fetchNextInboxPage", onResult) { fetchNextInboxPage() }
+    }
+
+    /**
+     * Opens an inbox message's link, or its [button]'s: `handleDeepLink` and
+     * `linkSchemes` apply. It's marked read and the click is reported, as the SDK's panel does.
+     */
+    @JvmOverloads
+    public fun openInboxMessage(messageId: String, button: KiroraInboxButtonType? = null) {
+        inAppCalls.openInboxMessage(messageId, button?.ordinal)
+    }
+
+    /** What the presenter asks of this client. */
+    private fun screensClient(manager: InAppManager) = object : ScreensClient {
+        override val linkSchemes: Set<String> get() = options.linkSchemes
+        override val handleDeepLink: ((String) -> Boolean)? get() = options.handleDeepLink
+        override val wrapperDeepLink: (suspend (String) -> Boolean)? get() = wrapperDeepLinkHandler
+        override val wrapperElementScroller: (suspend (String) -> Boolean)? get() = Companion.wrapperElementScroller
+        override val session: InAppSession? get() = manager.session
+        override val handleInAppAction: ((KiroraInAppAction) -> Unit)? get() = options.handleInAppAction
+        override fun trackFromMessage(name: String, properties: Map<String, Any?>?) = this@Kirora.trackFromMessage(name, properties)
+        override fun requestPushPermission(activity: Activity, callback: (PushPermission) -> Unit) =
+            this@Kirora.requestPushPermission(activity, callback)
+        override suspend fun setPushConsent(user: SignedInUser, granted: Boolean) = setPushConsentFrom(user, granted)
+        override fun changed() {
+            manager.session?.changed()
+        }
+        override fun placementAdded(placementId: String) = manager.placementAdded(placementId)
+        // Read as it is: reading it must never start a session.
+        override val visitId: String? get() = sessionManager?.sessionId
+        override val visitFile: File? =
+            namespace?.let { space -> appContext?.let { File(InAppManager.directory(it, space), "visit.json") } }
     }
 
     // ---- Consent ---------------------------------------------------------------------------
@@ -1255,6 +1522,8 @@ public class Kirora internal constructor(
             consentAnswers.set(number)
         }
         persistConsent(granted)
+        // Withdrawn, forgetTracking() below forgets the in-app reports too.
+        if (granted && trackingAllowed()) inApp?.trackingChanged(true)
         if (!granted) {
             batchManager?.cancel()
             forgetTracking()
@@ -1273,7 +1542,15 @@ public class Kirora internal constructor(
      */
     private fun forgetTracking(stillRefused: () -> Boolean = { true }) {
         if (stillRefused()) appOpens?.clearAll(stillRefused)
-        inVisitOrder { sessionManager?.reset(onlyIf = stillRefused) }
+        // Unsent displays and clicks; what the customer entered stays (in-app-messaging.md, decision 8).
+        if (stillRefused()) {
+            inApp?.trackingChanged(false)
+            inAppLeftovers?.trackingRefused()
+        }
+        inVisitOrder {
+            sessionManager?.reset(onlyIf = stillRefused)
+            inApp?.sessionReset()
+        }
         val queue = store
         if (queue != null) {
             scope.launchInQueue {
@@ -1305,15 +1582,29 @@ public class Kirora internal constructor(
     public suspend fun setPushConsent(granted: Boolean) {
         setupError?.let { throw KiroraError(it) }
         if (destroyed) throw KiroraError("this Kirora client was destroyed: nothing was recorded")
-        identity.settled()
-        consentCalls.withLock { recordPushConsent(granted) }
+        // Whoever it was made by, even if someone else has signed in by the time it's sent.
+        val caller = identity.userForThisCall()
+        // Its place among the choices is taken before anything waits, so an older one never comes last.
+        consentCalls.withLock {
+            val user = caller() ?: throw KiroraError("setPushConsent needs a signed-in user: call identify() first")
+            withContext(environment.io) { recordPushConsent(granted, user) }
+        }
+    }
+
+    /**
+     * A message's push button's consent (format 9.7), for [user] who tapped it: sent with their
+     * token, even if someone else signed in while the system asked for the permission.
+     */
+    internal suspend fun setPushConsentFrom(user: SignedInUser, granted: Boolean) {
+        if (destroyed) return
+        consentCalls.withLock { recordPushConsent(granted, user) }
     }
 
     /** One push-consent call at a time, so the saved value is the one Kirora applied last. */
     private val consentCalls = Mutex()
 
-    private suspend fun recordPushConsent(granted: Boolean) {
-        val user = identity.user ?: throw KiroraError("setPushConsent needs a signed-in user: call identify() first")
+    /** [granted] for [user], with their token. */
+    private suspend fun recordPushConsent(granted: Boolean, user: SignedInUser) {
         val api = apiService ?: throw KiroraError("Kirora is not set up")
         val response = try {
             identity.authorized(user) { api.updatePushConsent(PushConsentRequest(granted), it) }
@@ -1339,7 +1630,8 @@ public class Kirora internal constructor(
     /** [setPushConsent] for callers outside coroutines; [onResult] gets null once recorded, or the error. */
     @JvmOverloads
     public fun setPushConsentAsync(granted: Boolean, onResult: ((KiroraError?) -> Unit)? = null) {
-        callbackScope.launch {
+        // At once, so a sign-out or sign-in called after it can't come first.
+        callbackScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val error = try {
                 setPushConsent(granted)
                 null
@@ -1387,15 +1679,15 @@ public class Kirora internal constructor(
      * The device's own push on/off, kept in its storage, not the user's: it survives sign-out and
      * applies to whoever signs in next. `false` detaches the device (retried in the background as
      * logout's detachment is); while it holds, `identify()` does not register. `true` forgets the
-     * choice and registers if permission is already granted, never prompting. Never fails. Not
+     * choice and registers if permission is already granted, never prompting. Saved at once, so
+     * closing the app can't lose it; of several quick calls, the last one wins. Never fails. Not
      * marketing consent: that is [setPushConsent].
      */
     public suspend fun setPushEnabled(enabled: Boolean) {
         val manager = pushManager ?: return
         if (destroyed) return
-        identity.settled()
         try {
-            manager.setEnabled(enabled, identity.user)
+            manager.setEnabled(enabled)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1552,6 +1844,8 @@ public class Kirora internal constructor(
         networkMonitor?.stop()
         networkMonitor = null
         sessionManager?.stop()
+        // Closes the stream and keeps the rest for the next client.
+        inAppCalls.end()
         scope.cancel()
         synchronized(Kirora::class.java) {
             if (active === this) active = null
@@ -1571,6 +1865,7 @@ public class Kirora internal constructor(
         return parsed.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
     }
 
+    @VisibleForTesting
     internal val databaseForTesting: KiroraDatabase?
         get() = database
 
@@ -1607,6 +1902,19 @@ public class Kirora internal constructor(
         }
 
         /**
+         * For the Flutter wrapper, whose widgets Android can't scroll to: [handler] scrolls to the
+         * element a tour's step points at, and answers whether it did. Called on the main thread when
+         * the element is marked in the window in front but not in view, even while its view is hidden.
+         * After 1.5 seconds without an answer, or a `false`, the SDK tries Android's own scrolling.
+         * Null removes it.
+         */
+        @KiroraInternalApi
+        @JvmStatic
+        public fun setWrapperElementScroller(handler: (suspend (elementId: String) -> Boolean)?) {
+            wrapperElementScroller = handler
+        }
+
+        /**
          * For the React Native and Flutter wrappers ("Push at launch"): call from native code at app
          * launch, before the client exists. Android's push handling (the FCM service and the tap
          * activity) is in the manifest, so it already works without a client; this makes the link
@@ -1640,6 +1948,7 @@ public class Kirora internal constructor(
         public fun wrapperDetached() {
             wrapperDeepLinkHandler = null
             wrapperForegroundHandler = null
+            wrapperElementScroller = null
             if (wrapperCallbacksSet.isCompleted) wrapperCallbacksSet = CompletableDeferred()
         }
 
@@ -1681,16 +1990,7 @@ public class Kirora internal constructor(
                 withTimeoutOrNull(LAUNCH_LINK_WAIT_MS) { wrapperCallbacksSet.await() }
                 val handler = wrapperDeepLinkHandler
                 val handled = handler != null && active?.options?.handleDeepLink == null &&
-                    (withTimeoutOrNull(WRAPPER_ANSWER_MS) {
-                        try {
-                            handler(url)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            KiroraLogger.e("Error in the wrapper's deep link handler", e)
-                            false
-                        }
-                    } ?: false)
+                    askWrapper(handler, url)
                 if (!handled) whenInForeground { openLaunchLink(app, url) }
             }
         }
@@ -1736,8 +2036,8 @@ public class Kirora internal constructor(
         @Volatile
         internal var wrapperForegroundHandler: (suspend (Map<String, String>) -> Boolean)? = null
 
-        /** How long a wrapper's callback is awaited before the SDK acts as if there were none. */
-        internal const val WRAPPER_ANSWER_MS = 1_500L
+        @Volatile
+        internal var wrapperElementScroller: (suspend (String) -> Boolean)? = null
 
         /** True when the push data carries `kirora: "true"`: a Kirora push. */
         public fun isKiroraPush(data: Map<String, String>): Boolean = KiroraPushDisplay.isKiroraPush(data)
@@ -1878,6 +2178,7 @@ public class Kirora internal constructor(
             withContext(queueWork) { queueOrder.withLock { block() } }
 
         /** Holds the event queue until [release] completes, for tests. */
+        @VisibleForTesting
         internal fun holdQueueForTesting(release: CountDownLatch) {
             queueWrites.launchInQueue { release.await() }
         }
@@ -1898,11 +2199,13 @@ public class Kirora internal constructor(
         private class PendingChoice(val granted: Boolean)
 
         /** Holds tracking-choice writes until [release] completes, for tests. */
+        @VisibleForTesting
         internal fun holdConsentWritesForTesting(release: CountDownLatch) {
             lastConsentWrite = consentWrites.launch { release.await() }
         }
 
         /** Waits for tracking-choice writes already started, for tests. */
+        @VisibleForTesting
         internal suspend fun awaitConsentSavedForTesting() {
             lastConsentWrite?.join()
         }
@@ -1921,6 +2224,7 @@ public class Kirora internal constructor(
         @Volatile
         internal var refreshRetryMs = 15_000L
 
+        @VisibleForTesting
         internal fun resetForTesting() {
             active?.destroy()
             active = null
@@ -1930,6 +2234,7 @@ public class Kirora internal constructor(
             foregroundHandler = null
             wrapperDeepLinkHandler = null
             wrapperForegroundHandler = null
+            wrapperElementScroller = null
             launchIntegration = false
             wrapperCallbacksSet = CompletableDeferred()
             processLifecycle = { AppLifecycle.get() }

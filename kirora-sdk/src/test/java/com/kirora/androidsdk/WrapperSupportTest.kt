@@ -32,6 +32,15 @@ import kotlin.concurrent.thread
 internal class WrapperSupportTest : KiroraTestBase() {
 
     @Test
+    fun theWrappersElementScrollerGoesWithItsEngine() {
+        val scroller: suspend (String) -> Boolean = { true }
+        Kirora.setWrapperElementScroller(scroller)
+        assertEquals(scroller, Kirora.wrapperElementScroller)
+        Kirora.wrapperDetached()
+        assertEquals(null, Kirora.wrapperElementScroller)
+    }
+
+    @Test
     fun aWrapperNamesItselfInTheSdkHeader() {
         assertEquals("kirora-android/${SdkInfo.VERSION}", SdkInfo.HEADER)
         assertTrue(Kirora.setWrapperSdk("kirora-react-native", "1.2.0"))

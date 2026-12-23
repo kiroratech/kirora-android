@@ -471,12 +471,15 @@ internal class KiroraBatchManager(
          * envelope (a `sentAt` refused for a wrong device clock), or one in the headers, query or
          * path, such as a refused `Kirora-SDK` header.
          */
-        internal fun aboutTheEvents(body: JsonObject?): Boolean {
+        internal fun aboutTheEvents(body: JsonObject?): Boolean = aboutTheItems(body, "events")
+
+        /** The same for any batch: whether Kirora's errors name an item of its [list]. */
+        internal fun aboutTheItems(body: JsonObject?, list: String): Boolean {
             val errors = (body?.get("error") as? JsonObject)?.get("errors") as? JsonArray ?: return false
             return errors.any { entry ->
                 val problem = entry as? JsonObject ?: return@any false
                 val field = problem.stringField("field") ?: return@any false
-                problem.stringField("in") == "body" && (field == "events" || field.startsWith("events."))
+                problem.stringField("in") == "body" && (field == list || field.startsWith("$list."))
             }
         }
 
