@@ -2,7 +2,15 @@ package com.kirora.androidsdk
 
 import com.kirora.androidsdk.model.KiroraOptions
 import com.kirora.androidsdk.model.KiroraPushOptions
+import com.kirora.androidsdk.model.PushStatus
 import com.kirora.androidsdk.net.FakeKiroraApiService
+import com.kirora.androidsdk.net.models.DataEnvelope
+import com.kirora.androidsdk.net.models.DeviceAnswer
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -199,6 +207,85 @@ internal class DeviceSecretTest : KiroraTestBase() {
         fake.deviceResponder = { FakeKiroraApiService.error(503, "UNAVAILABLE") }
         kirora.identify(jwt("user-c"))
         kirora.pushManager!!.detachLastRegistration(deadline = null)
+        assertEquals("A's registration goes", kirora.deviceId to "Device $secret", fake.deviceDeletions.single())
+    }
+
+    // ---- the device's own choice, made while something else is under way ---------------------------
+
+    /** Runs [act] while a new sign-in waits for its registration, which [release] lets go on. */
+    private suspend fun whileRegistering(kirora: Kirora, act: suspend (release: () -> Unit) -> Unit) {
+        val release = CompletableDeferred<Unit>()
+        fake.deviceResponder = {
+            release.await()
+            Response.success(DataEnvelope(DeviceAnswer(lastSeenAt = "2026-11-16T10:00:00.000Z")))
+        }
+        val before = fake.deviceRegistrations.size
+        val signIn = CoroutineScope(Dispatchers.IO).launch { runCatching { kirora.identify(token) } }
+        waitUntil(message = "registering") { fake.deviceRegistrations.size == before + 1 }
+        act { release.complete(Unit) }
+        release.complete(Unit)
+        signIn.join()
+    }
+
+    @Test
+    fun turningPushOffDuringASlowSignInIsKeptThroughARestart() = runBlocking {
+        val kirora = relaunchedAfterRegistering()
+        fake.deviceDeletions.clear()
+        val asked = CompletableDeferred<Unit>()
+        // Another user's sign-in, which never ends before the app does.
+        fake.pushAppResponder = { asked.complete(Unit); awaitCancellation() }
+        val app = CoroutineScope(Dispatchers.IO)
+        app.launch { runCatching { kirora.identify(jwt("user-b")) } }
+        asked.await()
+        kirora.setPushEnabledAsync(false)
+        kirora.destroy()
+        assertTrue("not detached yet", fake.deviceDeletions.isEmpty())
+
+        fake.pushAppResponder = null
+        val next = start(push, clearQueue = false)
+        waitUntil(message = "detached at the next start") { fake.deviceDeletions.isNotEmpty() }
+        assertEquals(next.deviceId to "Device $secret", fake.deviceDeletions.single())
+        val registered = fake.deviceRegistrations.size
+        next.identify(token)
+        assertEquals("still off", registered, fake.deviceRegistrations.size)
+    }
+
+    @Test
+    fun theLastOfTwoQuickChoicesWins() = runBlocking {
+        for (last in listOf(true, false)) {
+            val kirora = start(push)
+            kirora.setPushEnabled(true)
+            whileRegistering(kirora) { release ->
+                val done = java.util.concurrent.atomic.AtomicInteger()
+                kirora.setPushEnabledAsync(!last) { done.incrementAndGet() }
+                kirora.setPushEnabledAsync(last) { done.incrementAndGet() }
+                release()
+                waitUntilOnMain(message = "both done") { done.get() == 2 }
+            }
+            assertEquals("last: $last", if (last) PushStatus.ENABLED else PushStatus.DISABLED, kirora.getPushStatus())
+            kirora.setPushEnabled(false)
+            kirora.destroy()
+        }
+    }
+
+    @Test
+    fun turningPushOffWhileARegistrationRunsDetachesWhatItLeaves() = runBlocking {
+        val kirora = start(push)
+        whileRegistering(kirora) { release ->
+            kirora.setPushEnabledAsync(false)
+            release()
+            waitUntil(message = "detached") { fake.deviceDeletions.isNotEmpty() }
+        }
+        assertEquals(kirora.deviceId to "Bearer $token", fake.deviceDeletions.single())
+        assertEquals(PushStatus.DISABLED, kirora.getPushStatus())
+    }
+
+    @Test
+    fun turningPushOffDetachesAnEarlierUsersRegistrationToo() = runBlocking {
+        val kirora = relaunchedAfterRegistering()
+        fake.deviceResponder = { FakeKiroraApiService.error(503, "UNAVAILABLE") }
+        kirora.identify(jwt("user-b"))
+        kirora.setPushEnabled(false)
         assertEquals("A's registration goes", kirora.deviceId to "Device $secret", fake.deviceDeletions.single())
     }
 }

@@ -1257,10 +1257,10 @@ internal class InAppStreamTest : KiroraTestBase() {
             inbox.loadingPage(5)
             val undoRead: () -> Unit = if (all) {
                 val change = inbox.setAllRead();
-                { inbox.answered(change.stamp); inbox.undoAllRead(change) }
+                { inbox.undoAllRead(change) }
             } else {
                 val change = inbox.setRead(id(1), true)!!;
-                { inbox.answered(change.stamp); inbox.readFailed(change) }
+                { inbox.readFailed(change) }
             }
             val mine = inbox.remove(id(1))
             val case = "delete refused first: $deleteFirst, all read: $all"
@@ -1301,7 +1301,6 @@ internal class InAppStreamTest : KiroraTestBase() {
         val read = inbox.setRead(id(1), true)!!
         val all = inbox.setAllRead()
         inbox.allReadDone(all, 0)
-        inbox.answered(read.stamp)
         inbox.readFailed(read)
         assertTrue(inbox.entry(id(1))!!.read)
         assertEquals(0, inbox.unreadCount)
@@ -1316,7 +1315,7 @@ internal class InAppStreamTest : KiroraTestBase() {
             val mine = inbox.remove(id(1))
             val all = inbox.setAllRead()
             if (deleteFailsFirst) inbox.putBack(id(1), mine)
-            if (allWorks) inbox.allReadDone(all, 0) else { inbox.answered(all.stamp); inbox.undoAllRead(all) }
+            if (allWorks) inbox.allReadDone(all, 0) else { inbox.undoAllRead(all) }
             if (!deleteFailsFirst) inbox.putBack(id(1), mine)
             assertEquals(case, allWorks, inbox.entry(id(1))!!.read)
             assertEquals(case, if (allWorks) 0 else 5, inbox.unreadCount)
@@ -1399,14 +1398,14 @@ internal class InAppStreamTest : KiroraTestBase() {
         val read = inbox.setRead(id(1), true)!!
         val unread = inbox.setRead(id(1), false)!!
         // Out of order: the first change's answer comes last.
-        inbox.counted(5, unread.stamp)
-        inbox.counted(4, read.stamp)
+        inbox.readDone(unread, 5)
+        inbox.readDone(read, 4)
         assertEquals(5, inbox.unreadCount)
 
         // In order, but the second then fails: its undo starts from a count that includes it.
         val again = inbox.setRead(id(1), true)!!
         val back = inbox.setRead(id(1), false)!!
-        inbox.counted(4, again.stamp)
+        inbox.readDone(again, 4)
         inbox.readFailed(back)
         assertTrue(inbox.entry(id(1))!!.read)
         assertEquals(4, inbox.unreadCount)
@@ -1424,8 +1423,7 @@ internal class InAppStreamTest : KiroraTestBase() {
         two().run {
             val a = setRead(id(1), true)!!
             val b = setRead(id(2), true)!!
-            counted(1, a.stamp)
-            answered(b.stamp)
+            readDone(a, 1)
             readFailed(b)
             assertEquals(1, unreadCount)
         }
@@ -1433,16 +1431,15 @@ internal class InAppStreamTest : KiroraTestBase() {
         two().run {
             val a = setRead(id(1), true)!!
             val b = setRead(id(2), true)!!
-            counted(1, b.stamp)
-            counted(0, a.stamp)
+            readDone(b, 1)
+            readDone(a, 0)
             assertEquals(0, unreadCount)
         }
         // B answered first, then A fails.
         two().run {
             val a = setRead(id(1), true)!!
             val b = setRead(id(2), true)!!
-            counted(1, b.stamp)
-            answered(a.stamp)
+            readDone(b, 1)
             readFailed(a)
             assertEquals(1, unreadCount)
         }

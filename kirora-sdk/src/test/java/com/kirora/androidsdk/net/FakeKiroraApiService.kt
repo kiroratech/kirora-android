@@ -48,6 +48,7 @@ internal open class FakeKiroraApiService : KiroraApiService {
     @Volatile var reportsResponder: (suspend (JsonObject) -> Response<JsonElement>)? = null
 
     @Volatile var batchResponder: (suspend (BatchEventsRequest, String?) -> Response<JsonElement>)? = null
+    @Volatile var pushAppResponder: (suspend () -> Unit)? = null
     @Volatile var deviceResponder: (suspend (DeviceRegistrationRequest) -> Response<DataEnvelope<DeviceAnswer>>)? = null
     @Volatile var deleteResponder: (suspend () -> Response<Unit>)? = null
     @Volatile var appOpenResponder: (() -> Response<Unit>)? = null
@@ -57,6 +58,7 @@ internal open class FakeKiroraApiService : KiroraApiService {
 
     override suspend fun getPushApp(platform: String, pushAppId: String?, authorization: String?): Response<DataEnvelope<PushApp>> {
         pushAppQueries.add(pushAppId)
+        pushAppResponder?.invoke()
         val app = pushApp ?: return error(404, "NOT_FOUND")
         return Response.success(DataEnvelope(if (pushAppId != null) app.copy(pushAppId = pushAppId) else app))
     }

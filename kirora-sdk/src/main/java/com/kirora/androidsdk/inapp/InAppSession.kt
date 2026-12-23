@@ -744,12 +744,11 @@ internal class InAppSession(
                 api.setInboxRead(messageId, JsonObject().apply { addProperty("read", read) }, auth)
             }
             withContext(dispatcher) {
-                inbox.counted(answer, change.stamp)
+                inbox.readDone(change, answer)
                 save()
             }
         } catch (e: Exception) {
             withContext(NonCancellable + dispatcher) {
-                inbox.answered(change.stamp)
                 inbox.readFailed(change)
                 save()
             }
@@ -768,7 +767,6 @@ internal class InAppSession(
             }
         } catch (e: Exception) {
             withContext(NonCancellable + dispatcher) {
-                inbox.answered(allRead.stamp)
                 inbox.undoAllRead(allRead)
                 save()
             }

@@ -109,8 +109,18 @@ internal class InAppInbox(
     /** Read changes and deletions that arrive while a full Connect's entries do. */
     private val changedWhileLoading = HashMap<String, Any>()
 
-    var unreadCount = 0
-        private set
+    /** Kirora's count of the whole inbox, without the changes made here that it hasn't confirmed. */
+    private var count = 0
+
+    /** Unread in the whole inbox: Kirora's count, adjusted for each change made here that it hasn't confirmed. */
+    val unreadCount: Int
+        get() {
+            // Those not held are read too, so what's left is what came since.
+            if (readingAll > 0) return entries.values.count { !it.read }
+            var shown = count
+            for ((messageId, held) in confirmed) shown += (entries[messageId]?.unread ?: 0) - held.unread
+            return maxOf(0, shown)
+        }
 
     /** The workspace's inbox settings and default theme, from `connected` (template 5.3). */
     var settings: JsonObject? = null
@@ -134,10 +144,16 @@ internal class InAppInbox(
         if (!unchanged) {
             incoming = LinkedHashMap()
             changedWhileLoading.clear()
+            // Answered before this Connect, so what it sends has them in it.
+            for ((messageId, answered) in answeredWhileLoading) {
+                val (stamp, change) = answered
+                if (change is Boolean) confirm(messageId, change, stamp)
+            }
+            answeredWhileLoading.clear()
             // The list is replaced, so a page still loading for the old one is left out.
             page = null
-            countStamp = ++lastStamp
-            tellCount(data, countStamp)
+            connectedAt = ++lastStamp
+            tellCount(data, connectedAt)
             // Connect sends the newest 100; older pages already fetched go with the rest at `ready`.
             nextCursor = data.stringField("inboxNextCursor")
         }
@@ -153,8 +169,8 @@ internal class InAppInbox(
         val changes = HashMap<String, Any>()
     }
 
-    /** A message deleted here, kept until Kirora answers; [unread]: the count goes back up with it. */
-    private class Removed(var entry: InboxEntry, val stamp: Long, var unread: Boolean)
+    /** A message deleted here, kept until Kirora answers. [tooOld]: a full Connect since didn't send it; its page will. */
+    private class Removed(var entry: InboxEntry, val stamp: Long, var tooOld: Boolean = false)
 
     private val removed = HashMap<String, Removed>()
 
@@ -180,20 +196,40 @@ internal class InAppInbox(
             val entry = (item as? JsonObject)?.let(InboxEntry::of) ?: continue
             val known = into[entry.messageId]
             val change = loading.changes[entry.messageId]
-            if (known != null || change == DELETED || entry.messageId in removed) continue
-            val all = allRead
+            if (known != null || change == DELETED) continue
+            val held = confirmed[entry.messageId]
             if (change != null) {
                 entry.read = change as Boolean
-            } else if (all != null && !entry.read) {
-                // Marked read here with all the rest, before it was held.
-                entry.read = true
-                latestStamps[entry.messageId] = all.stamp
-                all.changes.add(ReadChange(entry, all.stamp, read = true, changed = true, before = null))
+            } else if (held != null) {
+                // A change still unanswered shows over a copy made before it.
+                held.copied(entry.read)
+                held.unknown = false
+                entry.read = held.lastWish()?.value ?: entry.read
+            } else {
+                readWithAll(entry)
             }
-            into[entry.messageId] = entry
+            // One being deleted stays out until Kirora answers.
+            val gone = removed[entry.messageId]
+            if (gone == null) {
+                into[entry.messageId] = entry
+            } else {
+                gone.entry = entry
+                gone.tooOld = false
+            }
         }
         nextCursor = next
         update()
+    }
+
+    /** Marks [entry] read with all the rest, if they were before it was held. */
+    private fun readWithAll(entry: InboxEntry) {
+        val all = allRead ?: return
+        if (entry.read) return
+        if (!all.confirmed) {
+            claim(entry, all.stamp, wish = true)
+            all.messageIds.add(entry.messageId)
+        }
+        entry.read = true
     }
 
     /** [loading] failed: it can be asked for again. */
@@ -207,7 +243,33 @@ internal class InAppInbox(
         for ((messageId, change) in changedWhileLoading) {
             if (change == DELETED) arrived.remove(messageId) else arrived[messageId]?.read = change as Boolean
         }
+        allRead?.takeIf { it.stamp > connectedAt }?.let {
+            for ((messageId, entry) in arrived) {
+                // Not one that came after it.
+                if (messageId !in changedWhileLoading && (latestStamps[messageId] ?: 0) < it.stamp) readWithAll(entry)
+            }
+        }
+        if (allRead?.confirmed == true && page == null) allRead = null
+        // A change still unanswered shows over a copy made before it.
+        for ((messageId, held) in confirmed) {
+            if (messageId !in changedWhileLoading) arrived[messageId]?.let { it.read = held.lastWish()?.value ?: it.read }
+        }
         changedWhileLoading.clear()
+        answeredWhileLoading.clear()
+        // One Kirora would have sent, had it still been there: its count leaves it out already. One
+        // too old to be sent no longer adjusts the count: an `inboxState` follows if the count lacks it.
+        val oldest = if (hasMore) arrived.values.minOfOrNull { it.sentAt } ?: Long.MAX_VALUE else Long.MIN_VALUE
+        for ((messageId, held) in confirmed) {
+            if (messageId in arrived) continue
+            // Null once an earlier Connect left it out, as too old.
+            val sentAt = heldOrRemoved(messageId)?.sentAt
+            if (!hasMore || (sentAt != null && sentAt > oldest)) {
+                held.gone = true
+            } else {
+                removed[messageId]?.tooOld = true
+                if (held.at < connectedAt) held.unknown = true
+            }
+        }
         // One being deleted stays out until Kirora answers.
         for ((messageId, gone) in removed) arrived.remove(messageId)?.let { gone.entry = it }
         entries = arrived
@@ -227,27 +289,66 @@ internal class InAppInbox(
 
     /** Holds [entry], unless it's an old copy. True when the list shown changed. */
     private fun hold(entry: InboxEntry, counted: Boolean): Boolean {
+        val messageId = entry.messageId
         incoming?.let {
-            it[entry.messageId] = entry
+            if (counted) {
+                confirm(messageId, entry.read, lastStamp)
+                latestStamps[messageId] = lastStamp
+            } else {
+                // One sent at Connect is as old as the Connect's count. A change still unanswered
+                // may not be in either, so its answer still counts: `at` stays as it was.
+                val held = confirmed[messageId]?.takeIf { held -> held.at < connectedAt }
+                val answered = answeredWhileLoading.remove(messageId)
+                held?.copied(entry.read)
+                if (answered != null && answered.first > (held?.at ?: 0)) settle(entry, held, answered)
+            }
+            it[messageId] = entry
             return false
         }
-        removed[entry.messageId]?.let {
-            if (entry.revision > it.entry.revision) it.entry = entry
-            return false
-        }
-        val known = entries[entry.messageId]
+        val known = heldOrRemoved(messageId)
+        val before = confirmed[messageId]?.unread ?: known?.unread ?: 0
+        confirm(messageId, entry.read, lastStamp)
         if (known != null && known.revision >= entry.revision) return false
-        if (known == null && !entry.read && !counted) unreadCount++
-        entries[entry.messageId] = entry
+        if (!counted) count += entry.unread - before
+        latestStamps[messageId] = lastStamp
+        removed[messageId]?.let {
+            it.entry = entry
+            return false
+        }
+        entries[messageId] = entry
         return true
+    }
+
+    /**
+     * Kirora [answered] a change to [entry] before the full Connect's copy of it came. The copy shows
+     * whether the Connect's count had the change in it already.
+     */
+    private fun settle(entry: InboxEntry, held: Confirmed?, answered: Pair<Long, Any>) {
+        val (stamp, change) = answered
+        val before = entry.unread
+        if (change is Boolean) {
+            entry.read = change
+            held?.read = change
+            // Changes made before it don't matter any more.
+            held?.at = stamp
+        }
+        val after = if (change == DELETED) 0 else entry.unread
+        if (countStamp == connectedAt) count += after - before
     }
 
     /** Takes the whole inbox's `unreadCount` from [data], told at [at]; false when it has none. */
     private fun tellCount(data: JsonObject, at: Long): Boolean {
-        val count = (data.get("unreadCount") as? JsonPrimitive)?.takeIf { it.isNumber } ?: return false
-        unreadCount = count.asInt
-        countStamp = at
+        val told = (data.get("unreadCount") as? JsonPrimitive)?.takeIf { it.isNumber } ?: return false
+        setCount(told.asInt, at)
         return true
+    }
+
+    /** Kirora's count, told at [at]. It leaves out what has expired, so that goes first. True when any did. */
+    private fun setCount(told: Int, at: Long): Boolean {
+        val gone = dropExpired()
+        count = told
+        countStamp = at
+        return gone
     }
 
     /** An `inboxState` event: messages read, unread or deleted, here or on another device. */
@@ -264,9 +365,12 @@ internal class InAppInbox(
                 entries.remove(messageId)
                 removed.remove(messageId)
                 incoming?.remove(messageId)
+                confirmed[messageId]?.gone = true
                 noteDuring(messageId, DELETED)
             } else if (read != null) {
                 heldOrRemoved(messageId)?.read = read
+                confirm(messageId, read, at)
+                confirmed[messageId]?.unknown = false
                 noteDuring(messageId, read)
             }
         }
@@ -295,7 +399,7 @@ internal class InAppInbox(
             restored[entry.messageId] = entry
         }
         entries = restored
-        unreadCount = (json.get("unreadCount") as? JsonPrimitive)?.takeIf { it.isNumber }?.asInt ?: 0
+        count = (json.get("unreadCount") as? JsonPrimitive)?.takeIf { it.isNumber }?.asInt ?: 0
         settings = json.get("settings") as? JsonObject
         nextCursor = json.stringField("nextCursor")
         loaded = true
@@ -313,235 +417,310 @@ internal class InAppInbox(
      * Saved and told only when something [changed] or expired.
      */
     private fun update(changed: Boolean = true) {
-        var gone = false
-        val at = now()
-        if (at != null && incoming == null) {
-            val iterator = entries.values.iterator()
-            while (iterator.hasNext()) {
-                val entry = iterator.next()
-                if (entry.expiresAt <= at) {
-                    iterator.remove()
-                    gone = true
-                    if (!entry.read) unreadCount = maxOf(0, unreadCount - 1)
-                }
-            }
-        }
+        val gone = dropExpired()
         if (changed || gone) this.changed()
     }
 
-    // ---- Changes made here ---------------------------------------------------------------------
-    // Each change shows at once and is then sent; Kirora's answer holds the count. A change
-    // that fails is undone, unless Kirora, another device or a later change has set it since.
+    /** Takes out the expired messages, and off the count. True when there were any. */
+    private fun dropExpired(): Boolean {
+        val at = now()
+        if (at == null || incoming != null) return false
+        // One being deleted doesn't come back, whatever Kirora answers.
+        for ((messageId, deleting) in removed) {
+            val held = confirmed[messageId] ?: continue
+            if (deleting.entry.expiresAt > at || held.gone) continue
+            count = maxOf(0, count - held.unread)
+            held.gone = true
+        }
+        return entries.values.removeAll { entry ->
+            val expired = entry.expiresAt <= at
+            if (expired) {
+                val held = confirmed[entry.messageId]
+                count = maxOf(0, count - (held?.unread ?: entry.unread))
+                held?.gone = true
+            }
+            expired
+        }
+    }
 
-    /** Counts changes made here, so a late answer or undo never overrides a newer one. */
+    // ---- Changes made here ---------------------------------------------------------------------
+    // Each change shows at once and is then sent. Until Kirora confirms it, by its answer or by an
+    // `inboxState` naming the message, it only adjusts Kirora's count. One that's refused is undone,
+    // unless Kirora, another device or a later change has set the message since.
+
+    /**
+     * A message as Kirora is known to hold it, as of [at], while changes made here to it are
+     * unanswered: [wishes], by stamp, read or unread, or null to delete it. [gone]: Kirora no longer has it.
+     */
+    private class Confirmed(var read: Boolean, var at: Long) {
+        var gone = false
+        /** Too old for the last full Connect to send, so its count may have the changes in it already. */
+        var unknown = false
+        val wishes = java.util.TreeMap<Long, Boolean?>()
+
+        /** The last change to read or unread that Kirora hasn't been heard from since. */
+        fun lastWish(): Map.Entry<Long, Boolean?>? = wishes.tailMap(at, false).entries.lastOrNull { it.value != null }
+
+        /**
+         * Kirora sent a copy of it, [read] or not. It's as the last change asking for that left it,
+         * so answers still to come to that one and those before it change nothing, in whatever order.
+         */
+        fun copied(read: Boolean) {
+            this.read = read
+            wishes.tailMap(at, false).entries.lastOrNull { it.value == read }?.let { at = it.key }
+        }
+
+        /** What it adds to Kirora's count. */
+        val unread: Int get() = if (read || gone || unknown) 0 else 1
+    }
+
+    private val confirmed = HashMap<String, Confirmed>()
+
+    private val InboxEntry.unread: Int get() = if (read) 0 else 1
+
+    /** Orders what is done here and what Kirora tells, so a late answer or undo never overrides a newer one. */
     private var lastStamp = 0L
-    /** The change that last set each entry. */
+    /** What last set each entry. */
     private val latestStamps = HashMap<String, Long>()
-    /** When Kirora last set the count: the change it answered, or a `connected` or `inboxState`. */
+    /** When Kirora last gave the count. */
     private var countStamp = 0L
+    /** When the last full Connect began. */
+    private var connectedAt = 0L
+    /** The last change to each message made before a full Connect and answered before its copy came: its stamp, and read, unread or deleted. */
+    private val answeredWhileLoading = HashMap<String, Pair<Long, Any>>()
     /**
      * The last change made here, and those Kirora hasn't answered. Only the last one's answer sets
      * the count, and only with no other unanswered: an answer may leave out what isn't in it yet.
      */
     private var lastChange = 0L
     private val unanswered = HashSet<Long>()
-    /** The last "read all" made here, while it's being sent or a page asked for before it still loads. */
+    /** The last "read all" made here, while it's being sent or a list asked for before it still loads. */
     private var allRead: AllRead? = null
+    /** How many "read all" are unanswered. */
+    private var readingAll = 0
     /** Entries read here before, so a first read is reported once (format 15.2). */
     private val reported = HashSet<String>()
 
-    /**
-     * A change to one entry, [read] or unread, made here or by a "read all". [before]: the change
-     * that set the entry until this one, which now counts as the latest. [changed]: false when it
-     * asked what the entry already was. [counted]: the count included the entry then, as it
-     * doesn't one being deleted.
-     */
-    class ReadChange(
-        val entry: InboxEntry,
-        val stamp: Long,
-        val read: Boolean,
-        val changed: Boolean,
-        internal val before: Long?,
-        val firstRead: Boolean = false,
-        internal val counted: Boolean = true
-    )
+    /** [entry] marked [read] or unread here. [firstRead]: for the first time. */
+    class ReadChange(val entry: InboxEntry, val read: Boolean, internal val stamp: Long, val firstRead: Boolean)
 
-    /** Changes that failed while a newer one waited, by message and stamp: undone if that fails too. */
-    private val failedReads = HashMap<Pair<String, Long>, ReadChange>()
+    /** Every message marked read here: those held, by [messageIds]. */
+    class AllRead(internal val stamp: Long) {
+        internal val messageIds = ArrayList<String>()
+        internal var confirmed = false
+    }
 
     fun entry(messageId: String): InboxEntry? = entries[messageId]
 
     private fun heldOrRemoved(messageId: String): InboxEntry? = entries[messageId] ?: removed[messageId]?.entry
 
+    /** Every entry, with those being deleted, as they may come back. */
+    private fun heldAndRemoved(): List<InboxEntry> = entries.values + removed.values.map { it.entry }
+
+    private fun startChange(): Long = (++lastStamp).also {
+        lastChange = it
+        unanswered.add(it)
+    }
+
+    /** Notes the change [stamp] to [entry], which must still be as it was before it. [wish]: read or unread, or null to delete it. */
+    private fun claim(entry: InboxEntry, stamp: Long, wish: Boolean?) {
+        val messageId = entry.messageId
+        // A full Connect's copy, once here, is newer than the one shown.
+        val read = incoming?.get(messageId)?.read ?: entry.read
+        confirmed.getOrPut(messageId) { Confirmed(read, latestStamps[messageId] ?: 0) }.wishes[stamp] = wish
+        // The latest, even asking what an earlier one did: that one failing leaves it as it is.
+        if (wish != null) latestStamps[messageId] = stamp
+    }
+
+    /** The change [stamp] to [messageId] is answered. */
+    private fun release(messageId: String, stamp: Long) {
+        val held = confirmed[messageId] ?: return
+        held.wishes.remove(stamp)
+        if (held.wishes.isEmpty()) confirmed.remove(messageId)
+    }
+
+    /** Kirora holds [messageId] as [read], as of [at], unless heard since. True when that changes its count. */
+    private fun confirm(messageId: String, read: Boolean, at: Long): Boolean {
+        val held = confirmed[messageId]?.takeIf { at > it.at } ?: return false
+        val changes = held.read != read && !held.gone && !held.unknown
+        held.read = read
+        held.at = at
+        return changes
+    }
+
+    /**
+     * Whether a full Connect that began after the change [stamp] has still to send its copy of
+     * [messageId]. If so, [change] is kept until it comes: only the copy tells if the count has it.
+     */
+    private fun waitsForCopy(messageId: String, stamp: Long, change: Any): Boolean {
+        val loading = incoming ?: return false
+        if (stamp > connectedAt || messageId in loading) return false
+        // Named by an `inboxState` since: its count has it.
+        if (messageId in changedWhileLoading) return true
+        // Only the last one answered counts: the answer to one before it may come later.
+        val known = maxOf(answeredWhileLoading[messageId]?.first ?: 0, confirmed[messageId]?.at ?: 0)
+        if (stamp > known) answeredWhileLoading[messageId] = stamp to change
+        return true
+    }
+
     /** Marks [messageId] read or unread here; null when it isn't held. */
     fun setRead(messageId: String, read: Boolean): ReadChange? {
         val entry = entries[messageId] ?: return null
         val changed = entry.read != read
-        val changeStamp = ++lastStamp
-        lastChange = changeStamp
-        unanswered.add(changeStamp)
-        val before = latestStamps[messageId]
-        // The latest, even asking what an earlier one did: that one failing leaves it as it is.
-        latestStamps[messageId] = changeStamp
-        if (changed) {
-            entry.read = read
-            noteDuring(messageId, read)
-            unreadCount = maxOf(0, unreadCount + if (read) -1 else 1)
-        }
+        val stamp = startChange()
+        claim(entry, stamp, read)
         // Only the first read: one that arrived read, or was made unread, was read before.
         val first = read && changed && messageId !in reported
         if (read || changed) reported.add(messageId)
-        if (changed) changed()
-        return ReadChange(entry, changeStamp, read, changed, before, first)
-    }
-
-    /** A "read all": what it did to each entry, and the count [before] it, which includes older ones not held. */
-    class AllRead(val changes: MutableList<ReadChange>, val before: Int, val stamp: Long) {
-        var confirmed = false
-    }
-
-    /** Marks every entry read here, with those being deleted, as they may come back. */
-    fun setAllRead(): AllRead {
-        val changeStamp = ++lastStamp
-        val changes = ArrayList<ReadChange>()
-        fun mark(entry: InboxEntry, counted: Boolean) {
-            val before = latestStamps[entry.messageId]
-            // One already read matters only while the change that made it so may still fail.
-            if (entry.read && before !in unanswered) return
-            changes.add(ReadChange(entry, changeStamp, read = true, changed = !entry.read, before = before, counted = counted))
-            latestStamps[entry.messageId] = changeStamp
-            if (!entry.read) noteDuring(entry.messageId, true)
-            entry.read = true
+        if (changed) {
+            entry.read = read
+            noteDuring(messageId, read)
+            changed()
         }
-        entries.values.forEach { mark(it, counted = true) }
-        removed.values.forEach {
-            mark(it.entry, counted = false)
-            it.unread = false
+        return ReadChange(entry, read, stamp, first)
+    }
+
+    /** Kirora made [change], leaving [told] unread. */
+    fun readDone(change: ReadChange, told: Int?) {
+        val shown = unreadCount
+        val messageId = change.entry.messageId
+        if (!waitsForCopy(messageId, change.stamp, change.read) && confirm(messageId, change.read, change.stamp)) {
+            count += if (change.read) -1 else 1
         }
-        lastChange = changeStamp
-        unanswered.add(changeStamp)
-        val all = AllRead(changes, unreadCount, changeStamp)
-        allRead = all
-        unreadCount = 0
-        changed()
-        return all
-    }
-
-    /** Kirora marked [all] read, leaving [count] unread. */
-    fun allReadDone(all: AllRead, count: Int?) {
-        all.confirmed = true
-        if (page == null && allRead === all) allRead = null
-        counted(count, all.stamp)
-    }
-
-    /**
-     * Kirora didn't mark [all] read: each entry goes back unless set since, and so does the whole
-     * count from before, as most of it may be older messages not held.
-     */
-    fun undoAllRead(all: AllRead) {
-        if (allRead === all) allRead = null
-        // Each entry that goes back adds itself again.
-        if (ownCount(all.stamp)) unreadCount = maxOf(0, unreadCount + all.before - all.changes.count { it.changed && it.counted })
-        all.changes.forEach(::undo)
-        changed()
+        release(messageId, change.stamp)
+        answered(change.stamp, told, shown)
     }
 
     /** Kirora refused [change]: the entry goes back, unless set since. */
     fun readFailed(change: ReadChange) {
-        if (undo(change)) changed()
+        unanswered.remove(change.stamp)
+        if (undo(change.entry.messageId, change.stamp)) changed()
+    }
+
+    /** Marks every entry read here. */
+    fun setAllRead(): AllRead {
+        val all = AllRead(startChange())
+        for (entry in heldAndRemoved()) {
+            // Those already read too: a change still unanswered may have made them so.
+            claim(entry, all.stamp, wish = true)
+            all.messageIds.add(entry.messageId)
+            if (!entry.read) noteDuring(entry.messageId, true)
+            entry.read = true
+        }
+        allRead = all
+        readingAll++
+        changed()
+        return all
+    }
+
+    /** Kirora marked [all] read, leaving [told] unread. */
+    fun allReadDone(all: AllRead, told: Int?) {
+        val shown = unreadCount
+        readingAll--
+        all.confirmed = true
+        if (page == null && incoming == null && allRead === all) allRead = null
+        val changed = all.messageIds.count { !waitsForCopy(it, all.stamp, true) && confirm(it, true, all.stamp) }
+        // What's left is what came since, even if a count told meanwhile was taken before this.
+        // A full Connect's count since may be of more than is held: only those held come off it.
+        if (connectedAt < all.stamp) {
+            count = heldAndRemoved().sumOf { confirmed[it.messageId]?.unread ?: it.unread } +
+                confirmed.entries.sumOf { (messageId, held) -> if (heldOrRemoved(messageId) == null) held.unread else 0 }
+        } else {
+            count -= changed
+        }
+        all.messageIds.forEach { release(it, all.stamp) }
+        answered(all.stamp, told, shown)
+    }
+
+    /** Kirora didn't mark [all] read: each entry goes back unless set since, and the count with them. */
+    fun undoAllRead(all: AllRead) {
+        unanswered.remove(all.stamp)
+        readingAll--
+        if (allRead === all) allRead = null
+        all.messageIds.forEach { undo(it, all.stamp) }
+        changed()
     }
 
     /**
-     * Undoes [change] if it's the entry's latest, then those before it that had failed already.
-     * With a newer one still waiting, it's kept for if that fails. True when the entry changed.
+     * The change [stamp] to [messageId] was refused. If it's what last set the entry, that goes back
+     * to the change before it still unanswered, or to what Kirora holds. True when the entry changed.
      */
-    private fun undo(change: ReadChange): Boolean {
-        val id = change.entry.messageId
-        if (latestStamps[id] != change.stamp) {
-            failedReads[id to change.stamp] = change
-            return false
-        }
-        var undone = false
-        var at: ReadChange? = change
-        while (at != null) {
-            if (at.changed && putReadBack(at)) undone = true
-            val before = at.before
-            if (before == null) latestStamps.remove(id) else latestStamps[id] = before
-            at = before?.let { failedReads.remove(id to it) }
-        }
-        return undone
-    }
-
-    /** The entry as it was before [change], and the count with it. False when it has been replaced since. */
-    private fun putReadBack(change: ReadChange): Boolean {
-        val entry = change.entry
-        val id = entry.messageId
-        if (entry.read != change.read || heldOrRemoved(id) !== entry) return false
-        entry.read = !change.read
-        noteDuring(id, !change.read)
-        if (ownCount(change.stamp)) {
-            // One being deleted is counted only if it comes back.
-            val gone = removed[id]
-            if (gone != null) gone.unread = change.read else unreadCount = maxOf(0, unreadCount + if (change.read) 1 else -1)
-        }
+    private fun undo(messageId: String, stamp: Long): Boolean {
+        val held = confirmed[messageId] ?: return false
+        release(messageId, stamp)
+        val entry = heldOrRemoved(messageId) ?: return false
+        if (latestStamps[messageId] != stamp) return false
+        val read = latestRead(messageId, held)
+        // Nothing to keep over a full Connect's copy but an earlier change, which `ready` puts back.
+        changedWhileLoading.remove(messageId)
+        if (entry.read == read) return false
+        entry.read = read
+        page?.changes?.put(messageId, read)
         return true
     }
 
-    /** Whether the count still includes the change [changeStamp], with none from Kirora since. */
-    private fun ownCount(changeStamp: Long) = countStamp < changeStamp
+    /** Read or unread as the last change still unanswered asks, or as Kirora holds it. */
+    private fun latestRead(messageId: String, held: Confirmed): Boolean {
+        val wish = held.lastWish()
+        latestStamps[messageId] = wish?.key ?: held.at
+        return wish?.value ?: held.read
+    }
 
     /** Takes [messageId] out here until Kirora answers. Answers the change's stamp. */
     fun remove(messageId: String): Long {
-        val entry = entries[messageId]
-        val changeStamp = ++lastStamp
-        lastChange = changeStamp
-        unanswered.add(changeStamp)
-        if (entry != null) {
-            entries.remove(messageId)
-            removed[messageId] = Removed(entry, changeStamp, unread = !entry.read)
-            if (!entry.read) unreadCount = maxOf(0, unreadCount - 1)
-            changed()
-        }
-        return changeStamp
+        val stamp = startChange()
+        val entry = entries[messageId] ?: return stamp
+        claim(entry, stamp, wish = null)
+        entries.remove(messageId)
+        removed[messageId] = Removed(entry, stamp)
+        changed()
+        return stamp
     }
 
-    /** Kirora deleted [messageId], as the change [changeStamp] asked. */
-    fun deleted(messageId: String, changeStamp: Long) {
-        answered(changeStamp)
+    /** Kirora deleted [messageId], as the change [stamp] asked. */
+    fun deleted(messageId: String, stamp: Long) {
+        val shown = unreadCount
+        if (!waitsForCopy(messageId, stamp, DELETED)) {
+            confirmed[messageId]?.let {
+                count -= it.unread
+                it.gone = true
+            }
+        }
+        release(messageId, stamp)
         removed.remove(messageId)
         noteDuring(messageId, DELETED)
+        answered(stamp, told = null, shown)
     }
 
     /**
-     * Kirora refused the change [changeStamp], to delete [messageId]: it's back, read or unread as it now
+     * Kirora refused the change [stamp], to delete [messageId]: it's back, read or unread as it now
      * is, unless it was deleted elsewhere meanwhile.
      */
-    fun putBack(messageId: String, changeStamp: Long) {
-        answered(changeStamp)
-        val gone = removed[messageId]?.takeIf { it.stamp == changeStamp } ?: return
+    fun putBack(messageId: String, stamp: Long) {
+        unanswered.remove(stamp)
+        val held = confirmed[messageId]
+        release(messageId, stamp)
+        val back = removed[messageId]?.takeIf { it.stamp == stamp } ?: return
         removed.remove(messageId)
-        entries[messageId] = gone.entry
-        if (gone.unread && ownCount(changeStamp)) unreadCount++
+        if (held == null || held.gone || back.tooOld) return
+        val entry = back.entry
+        entry.read = latestRead(messageId, held)
+        entries[messageId] = entry
         update()
     }
 
     /** Whether a change made here still waits for Kirora's answer, so what's held may not be what Kirora holds. */
     val unsettled: Boolean get() = unanswered.isNotEmpty()
 
-    /** Kirora answered or refused the change [changeStamp]. */
-    fun answered(changeStamp: Long) {
-        unanswered.remove(changeStamp)
-    }
-
-    /** Kirora's count after the change [changeStamp], unless a newer count or change came since, or another is unanswered. */
-    fun counted(count: Int?, changeStamp: Long) {
-        answered(changeStamp)
-        if (count == null || countStamp > changeStamp || lastChange > changeStamp || unanswered.isNotEmpty()) return
-        countStamp = changeStamp
-        if (count != unreadCount) {
-            unreadCount = count
-            changed()
-        }
+    /**
+     * Kirora answered the change [stamp] with its count, [told]. That holds unless a newer count or
+     * change came since, or another is unanswered. [shown]: the count shown until now.
+     */
+    private fun answered(stamp: Long, told: Int?, shown: Int) {
+        unanswered.remove(stamp)
+        val latest = stamp == lastChange && countStamp < stamp && unanswered.isEmpty()
+        val gone = told != null && latest && setCount(told, stamp)
+        if (gone || unreadCount != shown) changed()
     }
 
     /**

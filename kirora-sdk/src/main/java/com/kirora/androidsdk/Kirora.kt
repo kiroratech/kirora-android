@@ -1679,15 +1679,15 @@ public class Kirora internal constructor(
      * The device's own push on/off, kept in its storage, not the user's: it survives sign-out and
      * applies to whoever signs in next. `false` detaches the device (retried in the background as
      * logout's detachment is); while it holds, `identify()` does not register. `true` forgets the
-     * choice and registers if permission is already granted, never prompting. Never fails. Not
+     * choice and registers if permission is already granted, never prompting. Saved at once, so
+     * closing the app can't lose it; of several quick calls, the last one wins. Never fails. Not
      * marketing consent: that is [setPushConsent].
      */
     public suspend fun setPushEnabled(enabled: Boolean) {
         val manager = pushManager ?: return
         if (destroyed) return
-        identity.settled()
         try {
-            manager.setEnabled(enabled, identity.user)
+            manager.setEnabled(enabled)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

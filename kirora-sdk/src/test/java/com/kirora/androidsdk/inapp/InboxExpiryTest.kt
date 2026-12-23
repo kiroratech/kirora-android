@@ -64,7 +64,7 @@ internal class InboxExpiryTest {
         val newer = inbox.setRead(id, true)!!
         inbox.readFailed(older)
         assertTrue("the newer one may still save it", inbox.entry(id)!!.read)
-        inbox.counted(0, newer.stamp)
+        inbox.readDone(newer, 0)
         assertTrue(inbox.entry(id)!!.read)
         // Both failing puts it back.
         val a = inbox.setRead(id, false)!!

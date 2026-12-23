@@ -42,6 +42,12 @@ need to do anything to upgrade.
 - **Events tracked just before `logout()`.** An event tracked right before a sign-out could be
   dropped instead of sent. The sign-out now waits for it, within its 5-second limit.
   **Action:** none.
+- **`setPushEnabled()` during a slow sign-in.** The choice was saved only after the sign-in ended, so
+  closing the app before then lost it, and a device with push turned off could keep getting pushes.
+  It's now saved at once, and the next start finishes turning push off if the app was closed first.
+  Of several quick calls, the last one now always wins. Turning push off also removes a
+  registration left by an earlier user of the device.
+  **Action:** none.
 - **`setPushConsent()` just before a change of user.** If the user signed out and someone else signed
   in before the call finished, the choice could be recorded for the new user. It's now always recorded
   for the user it was made for, or the call fails.
