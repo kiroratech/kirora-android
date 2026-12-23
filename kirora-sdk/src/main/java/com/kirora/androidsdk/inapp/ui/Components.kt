@@ -117,6 +117,7 @@ private fun ColumnScope.ChildOfColumn(child: Component, slot: Slot) {
         // An image with its own align takes the column's width and places itself in it.
         child is Component.Image && child.align != null -> modifier.fillMaxWidth()
         width is Size.Units -> modifier.widthIn(max = width.value.dp).fillMaxWidth().align(horizontal(slot.align))
+        child.hugsContentIn(slot.align) -> modifier.align(horizontal(slot.align)).width(IntrinsicSize.Max)
         width is Size.Fill -> modifier.fillMaxWidth()
         // As wide as its content, wrapping at the column's width: a stretch column keeps it at the start.
         else -> modifier.align(horizontal(slot.align))
@@ -180,6 +181,24 @@ internal fun vertical(align: String): Alignment.Vertical = when (align) {
     "center" -> Alignment.CenterVertically
     "end" -> Alignment.Bottom
     else -> Alignment.Top
+}
+
+/**
+ * Whether this is a row or column as wide as what it holds, in a column with this [align]
+ * (correction 24): it has no width, and nothing in it needs one from outside.
+ */
+internal fun Component.hugsContentIn(align: String): Boolean =
+    this is Component.Container && align != "stretch" && width is Size.Fill && hasOwnWidth(this)
+
+/** Whether [component] has a width of its own: a video, a progress bar or a field has none. */
+private fun hasOwnWidth(component: Component): Boolean = when (component) {
+    is Component.Text -> true
+    is Component.Button -> component.width !is Size.Fill
+    is Component.Image -> component.displayWidth is Size.Units
+    is Component.Container ->
+        if (component.width is Size.Units) !lacksIntrinsics(component)
+        else !component.asksToFill && component.children.all(::hasOwnWidth)
+    else -> false
 }
 
 /**

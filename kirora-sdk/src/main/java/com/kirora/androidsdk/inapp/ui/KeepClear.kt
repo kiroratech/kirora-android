@@ -53,12 +53,17 @@ internal class KeepClear(root: Component, inset: Int) {
             component is Component.Container && !component.isRow -> {
                 val drawn = component.children.filterNot { it is Component.Container && it.children.isEmpty() }
                 val first = drawn.firstOrNull() ?: return
-                add(
-                    first, beside - component.padding.end, above - component.padding.top,
-                    if (drawn.size > 1) component.gap else gap,
-                    // In the middle of a stack, its only words stay there.
-                    centred = component.align == "center" || (centred && drawn.size == 1)
-                )
+                val besideFirst = beside - component.padding.end
+                val aboveFirst = above - component.padding.top
+                val gapAfter = if (drawn.size > 1) component.gap else gap
+                // In the middle of a stack, its only words stay there.
+                val centredFirst = component.align == "center" || (centred && drawn.size == 1)
+                if (first is Component.Container && first.hasOwnLook && first.hugsContentIn(component.align)) {
+                    // Such as a badge: it keeps its size and moves aside whole.
+                    places[first] = room(besideFirst, aboveFirst - gapAfter, centredFirst)
+                } else {
+                    add(first, besideFirst, aboveFirst, gapAfter, centredFirst)
+                }
             }
             component is Component.Stack -> {
                 overPicture = true

@@ -877,7 +877,7 @@ private fun iconColor(palette: Palette, value: String): Color? = when (value) {
 
 /** One of the design's 24-grid icons, stroked 1.8 with round ends, or [filled]. */
 @Composable
-private fun Glyph(path: String, color: Color, size: androidx.compose.ui.unit.Dp, filled: Boolean = false, width: Float = 1.8f) {
+internal fun Glyph(path: String, color: Color, size: androidx.compose.ui.unit.Dp, filled: Boolean = false, width: Float = 1.8f) {
     val shape = remember(path) { PathParser().parsePathString(path).toPath() }
     Canvas(Modifier.size(size)) {
         val scale = this.size.width / 24f

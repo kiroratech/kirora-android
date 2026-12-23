@@ -306,6 +306,115 @@ internal class MessageRenderTest {
         assertTrue("$start, $center, $end", start < center && center < end)
     }
 
+    /** In a modal on a 320-wide phone, less its padding, five stars share the line, and ten take two. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun fiveStarsStayOnOneLineOnANarrowPhone() {
+        fun stars(count: Int, width: Int): List<DpRect> {
+            val options = (1..count).joinToString { """{ "value": $it, "label": "Star $it" }""" }
+            show(
+                """[ { "id": "main", "root": { "type": "column", "padding": [64, 0, 0, 0], "children": [
+                     { "type": "choicePicker", "questionId": "q", "label": "Rating", "displayStyle": "stars", "options": [ $options ] } ] } } ]""",
+                // The outer box fills the screen, so the inner one can be narrower.
+                content = { Box { Box(Modifier.width(width.dp)) { MessageFrame(it) } } }
+            )
+            return (1..count).map { rule.onNodeWithContentDescription("Star $it").getUnclippedBoundsInRoot() }
+                .also { shownOn!!.setContentView(android.view.View(shownOn)) }
+        }
+        for (width in listOf(224, 232, 300)) {
+            val five = stars(5, width)
+            assertEquals("$width", 1, five.map { it.top }.distinct().size)
+            assertTrue("$width: $five", five.last().right.value <= width + 1f && five.all { (it.right - it.left).value >= 43.5f })
+        }
+        assertEquals(48f, stars(5, 300).first().let { (it.right - it.left).value }, 1f)
+        val ten = stars(10, 300)
+        assertEquals(listOf(6, 4), ten.groupBy { it.top }.values.map { it.size })
+    }
+
+    /** Its words carry no mark, so it's only said; a label that shows says it for its control. */
+    @Test
+    fun whatIsRequiredIsSaidToScreenReaders() {
+        show(
+            """[ { "id": "main", "root": { "type": "column", "children": [
+                 { "type": "checkbox", "questionId": "agree", "label": "I agree", "required": true },
+                 { "type": "checkbox", "questionId": "news", "label": "Send me news" },
+                 { "type": "choicePicker", "questionId": "country", "label": "Country", "required": true, "displayStyle": "dropdown",
+                   "options": [ { "value": "a", "label": "A" }, { "value": "b", "label": "B" } ] },
+                 { "type": "choicePicker", "questionId": "size", "label": "Size", "showLabel": true, "required": true, "displayStyle": "dropdown",
+                   "options": [ { "value": "a", "label": "A" }, { "value": "b", "label": "B" } ] } ] } } ]"""
+        )
+        rule.onNodeWithContentDescription("I agree, required").assertExists()
+        rule.onNodeWithText("I agree *", useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithContentDescription("Send me news").assertExists()
+        rule.onNodeWithContentDescription("Country, required").assertExists()
+        rule.onNodeWithContentDescription("Size, required").assertExists()
+        rule.onNodeWithContentDescription("Size").assertExists()
+    }
+
+    /** An empty star and a closed dropdown, as every other control. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun starsAndDropdownsAreOutlinedInTheThemesBorderColour() {
+        val options = (1..5).joinToString { """{ "value": $it, "label": "Option $it" }""" }
+        for (style in listOf("stars", "dropdown")) {
+            show(
+                """[ { "id": "main", "root": { "type": "column", "padding": [64, 16, 16, 16], "children": [
+                     { "type": "choicePicker", "questionId": "q", "label": "Question", "displayStyle": "$style", "options": [ $options ] } ] } } ]""",
+                change = {
+                    getAsJsonObject("theme").getAsJsonObject("colors")
+                        .add("border", JsonParser.parseString("""{ "light": "#FF0000", "dark": "#FF0000" }"""))
+                }
+            )
+            rule.waitForIdle()
+            val view = shownOn!!.window.decorView
+            val image = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+            view.draw(android.graphics.Canvas(image))
+            val pixels = IntArray(view.width * view.height).also { image.getPixels(it, 0, view.width, 0, 0, view.width, view.height) }
+            assertTrue(style, pixels.any { it == android.graphics.Color.RED })
+            shownOn!!.setContentView(android.view.View(shownOn))
+        }
+    }
+
+    /** Correction 24: with no width, it's as wide as what it holds, at its column's align. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aBadgeInAnAlignedColumnIsAsWideAsItsWords() {
+        fun badge(align: String, type: String, holds: String = "", width: String = "", first: Boolean = true): Triple<DpRect, DpRect, DpRect> {
+            val above = if (first) "" else """{ "type": "text", "text": "Above" },"""
+            show(
+                """[ { "id": "main", "root": { "type": "column", "align": "$align", "padding": 16, "children": [ $above
+                     { "type": "$type", "id": "badge", "label": "Badge", "padding": [6, 12, 6, 12], "backgroundColor": "accent", $width
+                       "actions": [ { "type": "dismiss" } ], "children": [ { "type": "text", "text": "10% off today" } $holds ] },
+                     { "type": "divider" } ] } } ]"""
+            )
+            val bounds = rule.onNodeWithContentDescription("Badge").getUnclippedBoundsInRoot()
+            val words = rule.onNodeWithText("10% off today", useUnmergedTree = true).getUnclippedBoundsInRoot()
+            val close = rule.onNodeWithContentDescription("Close").getUnclippedBoundsInRoot()
+            shownOn!!.setContentView(android.view.View(shownOn))
+            return Triple(bounds, words, close)
+        }
+        val progress = """, { "type": "progress", "value": 1, "max": 2, "label": "Half" }"""
+        for (type in listOf("column", "row")) for (first in listOf(true, false)) {
+            val name = "$type, first: $first"
+            val (full) = badge("stretch", type, first = false)
+            val middle = (full.left + full.right).value / 2
+            for (align in listOf("start", "center", "end")) {
+                val (badge, words, close) = badge(align, type, first = first)
+                assertEquals("$name $align", 12f, (words.left - badge.left).value, 1f)
+                assertEquals("$name $align", 12f, (badge.right - words.right).value, 1f)
+                when (align) {
+                    "start" -> assertEquals(name, full.left.value, badge.left.value, 1f)
+                    "center" -> assertEquals(name, middle, (badge.left + badge.right).value / 2, 1f)
+                    else -> if (!first) assertEquals(name, full.right.value, badge.right.value, 1f)
+                }
+                if (first) assertTrue("$name $align: $badge $close", badge.right <= close.left)
+            }
+            // What has no width of its own takes the column's, as does one that asks to.
+            val fills = listOf(badge("start", type, width = "\"width\": \"fill\",", first = false), badge("start", type, holds = progress, first = false))
+            fills.forEach { (wide) -> assertEquals(name, full.right.value, wide.right.value, 1f) }
+        }
+    }
+
     @Test
     fun anUnlistedVimeoVideoKeepsItsHash() {
         fun video(src: String) = (show("""[ { "id": "main", "root": { "type": "video", "id": "v", "src": "$src", "poster": "https://example.com/p.png",

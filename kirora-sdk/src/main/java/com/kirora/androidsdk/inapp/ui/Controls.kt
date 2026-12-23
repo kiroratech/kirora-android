@@ -56,9 +56,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.FirstBaseline
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -82,13 +82,25 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.kirora.androidsdk.inapp.ANSWER_MAX
 import com.kirora.androidsdk.inapp.Component
+import com.kirora.androidsdk.inapp.MessageDisplay
 import com.kirora.androidsdk.inapp.Option
 import com.kirora.androidsdk.inapp.Questions
 import kotlin.math.roundToInt
+
+/** [question]'s name for screen readers, which says when it's required. */
+private fun MessageDisplay.nameOf(question: Component.Question): String =
+    if (question.required) "${question.label}, ${words.required}" else question.label
+
+/** A control's name for screen readers: its label says it's required, where there is one. */
+private fun MessageDisplay.controlName(question: Component.Question): String =
+    if (question.showLabel) question.label else nameOf(question)
 
 /** A question's label above it, marked when required, where it asks for one (correction 16). */
 @Composable
@@ -112,7 +124,7 @@ private fun QuestionLabel(question: Component.Question) {
         modifier = (LocalKeepClear.current?.label(question) ?: Modifier)
             .padding(bottom = 6.dp)
             .clearAndSetSemantics {
-                contentDescription = if (question.required) "${question.label}, ${display.words.required}" else question.label
+                contentDescription = display.nameOf(question)
             }
     )
 }
@@ -314,19 +326,16 @@ internal fun Tick(color: Color, modifier: Modifier, width: Float = 2f) {
 }
 
 /** One star per option, every star up to the selected one filled (format 6.8). */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Stars(picker: Component.ChoicePicker, chosen: Any?, choose: (Option) -> Unit) {
     val palette = LocalPalette.current
     val display = LocalDisplay.current
     val at = picker.options.indexOfFirst { it.value == chosen }
-    // Up to 20 of them, on as many lines as they need.
-    FlowRow {
+    StarRows {
         picker.options.forEachIndexed { index, option ->
             val filled = at >= 0 && index <= at
             Box(
                 Modifier
-                    .size(TOUCH)
                     .semantics {
                         role = Role.RadioButton
                         selected = index == at
@@ -336,29 +345,37 @@ private fun Stars(picker: Component.ChoicePicker, chosen: Any?, choose: (Option)
                     .clickable { choose(option) },
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(Modifier.size(36.dp)) {
-                    val path = starPath(size.minDimension)
-                    if (filled) drawPath(path, palette.accent, style = Fill)
-                    drawPath(path, if (filled) palette.accent else palette.text.copy(alpha = 0.5f), style = Stroke(width = 1.5.dp.toPx(), join = StrokeJoin.Round))
-                }
+                if (filled) Glyph(STAR, palette.accent, 36.dp, filled = true)
+                Glyph(STAR, if (filled) palette.accent else palette.edge, 36.dp, width = 1.5f)
             }
         }
     }
 }
 
-private fun starPath(size: Float): Path = Path().apply {
-    val center = Offset(size / 2, size / 2)
-    val outer = size / 2
-    val inner = outer * 0.45f
-    for (point in 0 until 10) {
-        val radius = if (point % 2 == 0) outer else inner
-        val angle = Math.toRadians(-90.0 + point * 36.0)
-        val x = center.x + (radius * Math.cos(angle)).toFloat()
-        val y = center.y + (radius * Math.sin(angle)).toFloat()
-        if (point == 0) moveTo(x, y) else lineTo(x, y)
+/**
+ * Up to 20 stars, each [TOUCH] square. Where that's too wide for one line they share the width, at
+ * least [LEAST_STAR] each, and only past that take more lines.
+ */
+@Composable
+private fun StarRows(content: @Composable () -> Unit) {
+    Layout(content) { stars, constraints ->
+        val full = TOUCH.roundToPx()
+        val room = if (constraints.hasBoundedWidth) constraints.maxWidth else full * stars.size
+        val shared = room / stars.size
+        val width = if (shared in LEAST_STAR.roundToPx() until full) shared else full
+        val columns = (room / width).coerceIn(1, stars.size)
+        val placed = stars.map { it.measure(Constraints.fixed(width, full)) }
+        val rows = (stars.size + columns - 1) / columns
+        layout(constraints.constrainWidth(columns * width), constraints.constrainHeight(rows * full)) {
+            placed.forEachIndexed { index, star -> star.placeRelative(index % columns * width, index / columns * full) }
+        }
     }
-    close()
 }
+
+private val LEAST_STAR = 44.dp
+
+/** The star every SDK draws, on a 24 grid. */
+private const val STAR = "M12 2.5l2.94 5.96 6.56.95-4.75 4.63 1.12 6.54L12 17.5l-5.87 3.08 1.12-6.54L2.5 9.41l6.56-.95z"
 
 /**
  * The options as equal cells on one row, drawn apart, or where that would make them under 32 wide,
@@ -515,10 +532,10 @@ private fun Dropdown(picker: Component.ChoicePicker, chosen: Any?) {
         Modifier
             .fillMaxWidth()
             .clip(shape)
-            .border(1.dp, if (display.problems.containsKey(picker.key)) palette.error else palette.text.copy(alpha = 0.5f), shape)
+            .border(1.dp, if (display.problems.containsKey(picker.key)) palette.error else palette.edge, shape)
             .semantics {
                 role = Role.DropdownList
-                contentDescription = picker.label
+                contentDescription = display.controlName(picker)
                 option?.let { stateDescription = it.label }
             }
             .clickable { open = true }
@@ -708,7 +725,7 @@ internal fun MessageTextField(field: Component.TextField, modifier: Modifier) {
                 store(limited, country)
             },
             placeholder = field.placeholder,
-            label = field.label,
+            label = display.controlName(field),
             keyboard = when (field.inputType) {
                 "email" -> KeyboardType.Email
                 "phone" -> KeyboardType.Phone
@@ -822,7 +839,8 @@ internal fun MessageCheckbox(checkbox: Component.Checkbox, modifier: Modifier) {
                 .semantics(mergeDescendants = true) {
                     role = Role.Checkbox
                     toggleableState = ToggleableState(ticked)
-                    contentDescription = checkbox.label
+                    // No mark is drawn after its words, so it's said here.
+                    contentDescription = display.nameOf(checkbox)
                     if (invalid) error(display.problems[checkbox.questionId].orEmpty())
                 }
                 .clickable { display.enter(checkbox.questionId, !ticked) }
