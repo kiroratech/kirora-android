@@ -73,6 +73,8 @@ internal class InboxDeviceTest {
     fun tearDown() = main.post { InAppInboxUi.theme.value = null }.let { }
 
     private fun show(first: InboxView, block: () -> Unit) {
+        // Android's "Viewing full screen" tip would cover the panel and take its touches.
+        shell("settings put secure immersive_mode_confirmations confirmed")
         ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 fontContext = activity.applicationContext
