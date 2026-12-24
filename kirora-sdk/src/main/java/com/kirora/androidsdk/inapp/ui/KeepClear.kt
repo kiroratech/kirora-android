@@ -27,9 +27,14 @@ internal class KeepClear(root: Component, inset: Int) {
     private val insides = IdentityHashMap<Component, Modifier>()
     private val labels = IdentityHashMap<Component, Modifier>()
 
-    /** The button is over a picture, a video, HTML or a stack. */
-    var overPicture = false
+    /**
+     * The button is over a picture, a video, HTML, a stack or a box with a fill of its own, any of
+     * which may hide it: it needs its disc. The message's own fill doesn't count.
+     */
+    var needsDisc = false
         private set
+
+    private val message = root
 
     init {
         add(root, beside = closeEnd(inset), above = closeEnd(inset), gap = 0, centred = false)
@@ -49,6 +54,11 @@ internal class KeepClear(root: Component, inset: Int) {
 
     /** [beside], [above]: the room still to keep at the end and the top; [gap]: what follows is that far below. */
     private fun add(component: Component, beside: Int, above: Int, gap: Int, centred: Boolean) {
+        if (component !== message && component is Component.Container &&
+            (component.backgroundColor != null || component.gradient != null)
+        ) {
+            needsDisc = true
+        }
         when {
             component is Component.Container && !component.isRow -> {
                 val drawn = component.children.filterNot { it is Component.Container && it.children.isEmpty() }
@@ -66,7 +76,7 @@ internal class KeepClear(root: Component, inset: Int) {
                 }
             }
             component is Component.Stack -> {
-                overPicture = true
+                needsDisc = true
                 val atTop = component.align in setOf("topStart", "top", "topEnd")
                 component.children.forEachIndexed { index, child ->
                     // The first, usually a picture, fills the stack from its top; the rest go where it says.
@@ -88,7 +98,7 @@ internal class KeepClear(root: Component, inset: Int) {
                     }
                 }
             }
-            component is Component.Image || component is Component.Video || component is Component.Html -> overPicture = true
+            component is Component.Image || component is Component.Video || component is Component.Html -> needsDisc = true
             // A checkbox's words are beside it, so it makes room as text does.
             component is Component.Question && component !is Component.Checkbox && component.showLabel ->
                 labels[component] = room(beside, above, centred = false)
