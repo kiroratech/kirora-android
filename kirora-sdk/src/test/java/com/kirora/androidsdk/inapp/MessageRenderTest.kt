@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.kirora.androidsdk.inapp.ui.KeepClear
 import com.kirora.androidsdk.inapp.ui.MessageFrame
 import com.kirora.androidsdk.inapp.ui.onceLoaded
 import com.kirora.androidsdk.model.KiroraInAppAction
@@ -136,6 +137,22 @@ internal class MessageRenderTest {
             // Only one at a time.
             shownOn!!.setContentView(android.view.View(shownOn))
         }
+    }
+
+    /** The cross takes its colour from the message's fill, so a box of another colour under it needs the disc. */
+    @Test
+    fun theCloseButtonHasADiscOverABoxWithItsOwnFill() {
+        fun needsDisc(root: String): Boolean {
+            val message = show("""[ { "id": "main", "root": $root } ]""")
+            return KeepClear(message.step.root, 8).needsDisc
+        }
+        val words = """[ { "type": "text", "text": "New" } ]"""
+        val dark = """{ "type": "column", "backgroundColor": "#111111", "children": $words }"""
+        assertTrue(needsDisc("""{ "type": "column", "children": [ $dark ] }"""))
+        assertTrue(needsDisc("""{ "type": "column", "children": [ { "type": "column", "children": [ $dark ] } ] }"""))
+        assertFalse(needsDisc("""{ "type": "column", "backgroundColor": "#111111", "children": $words }"""))
+        assertFalse(needsDisc("""{ "type": "column", "children": $words }"""))
+        assertFalse(needsDisc("""{ "type": "column", "children": [ { "type": "text", "text": "First" }, $dark ] }"""))
     }
 
     @Test

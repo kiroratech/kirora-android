@@ -457,6 +457,8 @@ call `fetchNextInboxPage()` while the listener's `hasMore` is true.
 - Message links open `https` addresses and the schemes you list in `linkSchemes`. They go
   through `handleDeepLink` first, as push links do. A link that opens a screen of your app needs
   `<category android:name="android.intent.category.BROWSABLE" />` in that screen's intent filter.
+  Give that activity `android:launchMode="singleTop"`, or a link tapped while it's showing opens
+  a second copy of it over the first.
   When your app opens a link from the inbox that `openInbox()` shows, the inbox closes. A
   `KiroraInbox` in your own screen stays open.
 - When a message runs an app action, such as opening your chat, the SDK calls `handleInAppAction`.

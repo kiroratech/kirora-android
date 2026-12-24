@@ -206,12 +206,12 @@ internal fun MessageFrame(
             Box(frame) {
                 // First, so that focus and screen readers reach it before the message, but drawn on top.
                 val scrolled by remember { derivedStateOf { scroll.value > 0 } }
-                val overPicture = remember(root, inset) { !display.showsProgress && KeepClear(root, inset).overPicture }
+                val needsDisc = remember(root, inset) { !display.showsProgress && KeepClear(root, inset).needsDisc }
                 val under = palette.color(fill) ?: palette.background
                 CloseControl(
                     display,
                     Modifier.align(Alignment.TopEnd).zIndex(1f).padding(inset.dp),
-                    disc = if (scrolled || overPicture) under.copy(alpha = 0.85f) else null
+                    disc = if (scrolled || needsDisc) under.copy(alpha = 0.85f) else null
                 )
                 body(if (filling) Modifier.fillMaxSize() else Modifier)
             }
