@@ -1,5 +1,6 @@
 package com.kirora.androidsdk.inapp
 
+import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraInboxTheme
 import kotlin.math.max
 import kotlin.math.min
@@ -15,8 +16,8 @@ internal class CheckedInboxTheme(theme: KiroraInboxTheme, warn: (String) -> Unit
     val baseFontSize: Int?
     val borderRadius: Int?
     val shadow: KiroraInboxTheme.Shadow
-    /** Null: as the device is set. */
-    val dark: Boolean?
+    /** Null: as `colorScheme` says. */
+    val mode: KiroraColorScheme?
 
     init {
         fun drop(key: String) = warn("inboxTheme: $key isn't valid, so it's ignored")
@@ -31,11 +32,7 @@ internal class CheckedInboxTheme(theme: KiroraInboxTheme, warn: (String) -> Unit
         baseFontSize = theme.baseFontSize?.let { if (it in 12..20) it else null.also { drop("baseFontSize") } }
         borderRadius = theme.borderRadius?.let { if (it in 0..64) it else null.also { drop("borderRadius") } }
         shadow = theme.shadow ?: KiroraInboxTheme.Shadow.LARGE
-        dark = when (theme.mode) {
-            KiroraInboxTheme.Mode.SYSTEM -> null
-            KiroraInboxTheme.Mode.LIGHT -> false
-            KiroraInboxTheme.Mode.DARK -> true
-        }
+        mode = theme.mode
     }
 
     /** [theme] with these values over it. */

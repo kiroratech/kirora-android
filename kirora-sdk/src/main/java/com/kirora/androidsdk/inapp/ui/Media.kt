@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.ContextThemeWrapper
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
@@ -53,6 +54,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -150,8 +152,11 @@ internal fun MessageImage(image: Component.Image, modifier: Modifier) {
     val density = LocalDensity.current
     val url = if (palette.dark) image.darkSrc ?: image.src else image.src
     val maxPx = with(density) { pictureMax() }
-    val loaded by produceState<Loaded>(InAppImages.cached(url, maxPx)?.let { Loaded.Ready(it) } ?: Loaded.Loading, url) {
-        value = InAppImages.load(url, maxPx)?.let { Loaded.Ready(it) } ?: Loaded.Failed
+    val loaded by key(image.src, image.darkSrc) {
+        produceState<Loaded>(InAppImages.cached(url, maxPx)?.let { Loaded.Ready(it) } ?: Loaded.Loading, url) {
+            // Switched between light and dark, the picture shown stays when the other can't be loaded.
+            value = InAppImages.load(url, maxPx)?.let { Loaded.Ready(it) } ?: value as? Loaded.Ready ?: Loaded.Failed
+        }
     }
     LaunchedEffect(loaded is Loaded.Failed) {
         if (loaded is Loaded.Failed) display.imageFailed()
@@ -661,7 +666,21 @@ private const val CONTENT_POLICY = "default-src 'none'; img-src https: data:; fo
  * A web view that knows when the customer last used it: a tap, Enter or Space on a keyboard, or an
  * accessibility service such as TalkBack, none of which the document can make up.
  */
-private class HtmlView(context: Context) : WebView(context) {
+private class HtmlView private constructor(private val themed: ContextThemeWrapper, private var dark: Boolean) : WebView(themed) {
+    constructor(context: Context, dark: Boolean) : this(ContextThemeWrapper(context, themeFor(dark)), dark)
+
+    /**
+     * What the document's `prefers-color-scheme` answers, which a web view takes from its theme: as
+     * the message around it is drawn, or a page with no background of its own couldn't be read.
+     */
+    fun follow(dark: Boolean) {
+        if (this.dark == dark) return
+        this.dark = dark
+        themed.setTheme(themeFor(dark))
+        // The web view reads its theme again.
+        dispatchConfigurationChanged(resources.configuration)
+    }
+
     @Volatile private var usedAt = 0L
 
     /** Within the last second, so what the document asks for now comes from it (format 17.4). */
@@ -713,6 +732,8 @@ private class HtmlView(context: Context) : WebView(context) {
     }
 
     private companion object {
+        fun themeFor(dark: Boolean) = if (dark) android.R.style.Theme_DeviceDefault else android.R.style.Theme_DeviceDefault_Light
+
         val ACTIVATING = setOf(KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_DPAD_CENTER)
     }
 }
@@ -730,9 +751,10 @@ internal fun HtmlDocument(html: Component.Html, modifier: Modifier) {
     val height = html.height?.dp ?: with(density) { contentHeight.toDp() }.coerceAtLeast(1.dp)
     val latestDisplay by rememberUpdatedState(display)
     val holder = remember { arrayOfNulls<WebView>(1) }
+    val dark = LocalPalette.current.dark
     AndroidView(
         factory = { context ->
-            HtmlView(context).apply {
+            HtmlView(context, dark).apply {
                 holder[0] = this
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = false
@@ -802,6 +824,7 @@ internal fun HtmlDocument(html: Component.Html, modifier: Modifier) {
             }
         },
         modifier = modifier.fillMaxWidth().height(height),
+        update = { webView -> if (holder[0] === webView) webView.follow(dark) },
         onRelease = { webView ->
             if (holder[0] === webView) webView.removeJavascriptInterface("KiroraBridge")
             holder.release(webView)

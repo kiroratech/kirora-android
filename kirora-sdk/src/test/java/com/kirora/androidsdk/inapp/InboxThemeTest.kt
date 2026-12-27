@@ -10,6 +10,7 @@ import com.kirora.androidsdk.KiroraTestBase
 import com.kirora.androidsdk.inapp.ui.InboxActions
 import com.kirora.androidsdk.inapp.ui.InboxLook
 import com.kirora.androidsdk.inapp.ui.InboxPanel
+import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraInboxTheme
 import com.kirora.androidsdk.model.KiroraInboxTheme.Color
 import com.kirora.androidsdk.model.KiroraOptions
@@ -72,7 +73,7 @@ internal class InboxThemeTest : KiroraTestBase() {
 
     @Test
     fun whatTheAppSetsWinsAndWhatItLeavesOutKeepsTheWorkspaces() {
-        val app = check(KiroraInboxTheme(colors = mapOf("background" to Color("#FAFAFA", "#000000")), baseFontSize = 20, mode = KiroraInboxTheme.Mode.DARK))
+        val app = check(KiroraInboxTheme(colors = mapOf("background" to Color("#FAFAFA", "#000000")), baseFontSize = 20, mode = KiroraColorScheme.DARK))
         val look = InboxLook(workspace, app)
         assertEquals(0xFFFAFAFA.toInt(), look.theme.colors.getValue("background").light)
         assertEquals(0xFF000000.toInt(), look.theme.colors.getValue("background").dark)
@@ -80,12 +81,12 @@ internal class InboxThemeTest : KiroraTestBase() {
         assertEquals("serif", look.theme.fontFamily)
         assertEquals(20, look.theme.baseFontSize)
         assertEquals(6, look.theme.borderRadius)
-        assertEquals(true, look.dark)
+        assertEquals(KiroraColorScheme.DARK, look.mode)
         assertEquals(KiroraInboxTheme.Shadow.LARGE, look.shadow)
-        // Without one, the workspace's alone, as the device is set.
+        // Without one, the workspace's alone, following the messages' colour scheme.
         val plain = InboxLook(workspace)
         assertEquals(15, plain.theme.baseFontSize)
-        assertNull(plain.dark)
+        assertNull(plain.mode)
         assertTrue(warnings.isEmpty())
     }
 
@@ -104,9 +105,9 @@ internal class InboxThemeTest : KiroraTestBase() {
     fun theOptionAppliesAtStartAndSetInboxThemeReplacesIt() {
         val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, inboxTheme = KiroraInboxTheme(baseFontSize = 18)))
         assertEquals(18, InAppInboxUi.theme.value?.baseFontSize)
-        kirora.setInboxTheme(KiroraInboxTheme.Builder().color("accent", "#00AA00").mode(KiroraInboxTheme.Mode.LIGHT).build())
+        kirora.setInboxTheme(KiroraInboxTheme.Builder().color("accent", "#00AA00").mode(KiroraColorScheme.LIGHT).build())
         assertNull(InAppInboxUi.theme.value?.baseFontSize)
-        assertEquals(false, InAppInboxUi.theme.value?.dark)
+        assertEquals(KiroraColorScheme.LIGHT, InAppInboxUi.theme.value?.mode)
         kirora.setInboxTheme(null)
         assertNull(InAppInboxUi.theme.value)
         kirora.setInboxTheme(KiroraInboxTheme(borderRadius = 4))

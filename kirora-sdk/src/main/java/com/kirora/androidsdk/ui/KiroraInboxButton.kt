@@ -8,7 +8,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.offset
@@ -50,6 +49,7 @@ import com.kirora.androidsdk.inapp.ui.InboxActions
 import com.kirora.androidsdk.inapp.ui.InboxStyle
 import com.kirora.androidsdk.inapp.ui.LocalInboxFont
 import com.kirora.androidsdk.inapp.ui.Palette
+import com.kirora.androidsdk.inapp.ui.isDark
 import com.kirora.androidsdk.inapp.ui.rememberInboxLook
 import com.kirora.androidsdk.utils.KiroraLogger
 
@@ -70,7 +70,7 @@ private fun InboxButton() {
     val modifier = Modifier
     val view = InAppInboxUi.view.value
     val look = rememberInboxLook(view)
-    val dark = look.dark ?: isSystemInDarkTheme()
+    val dark = isDark(look.mode)
     val palette = remember(look, dark) { Palette(look.theme, dark) }
     val unread = view.state.unreadCount
     val name = if (unread > 0) "${look.words.title}, ${look.words.unreadCount(unread)}" else look.words.title

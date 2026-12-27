@@ -16,6 +16,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.kirora.androidsdk.inapp.ui.InboxActions
 import com.kirora.androidsdk.inapp.ui.InboxPanel
 import com.kirora.androidsdk.inapp.ui.fontContext
+import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraInboxMessage
 import com.kirora.androidsdk.model.KiroraInboxState
 import com.kirora.androidsdk.model.KiroraInboxTheme
@@ -138,7 +139,7 @@ internal class InboxDeviceTest {
         // `-e font <name>`: a font in the app's res/font.
         val font = InstrumentationRegistry.getArguments().getString("font") ?: "serif"
         val warnings = mutableListOf<String>()
-        for (mode in listOf(KiroraInboxTheme.Mode.LIGHT, KiroraInboxTheme.Mode.DARK)) {
+        for (mode in listOf(KiroraColorScheme.LIGHT, KiroraColorScheme.DARK)) {
             val theme = KiroraInboxTheme(
                 colors = mapOf(
                     "background" to Color("#FFF8F0", "#1D1420"), "text" to Color("#2B1B12", "#F7EAF2"),

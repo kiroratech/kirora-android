@@ -14,7 +14,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -91,7 +90,7 @@ internal fun MessageFrame(
     closable: Boolean = true
 ) {
     val message = display.message
-    val dark = isSystemInDarkTheme()
+    val dark = isDark()
     val palette = remember(message, dark) { Palette(message.theme, dark) }
     val context = LocalContext.current
     val reducedMotion = remember { prefersReducedMotion(context) }

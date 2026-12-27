@@ -4,6 +4,8 @@ import com.kirora.androidsdk.Kirora.Companion.appCallback
 import com.kirora.androidsdk.identity.Identity
 import com.kirora.androidsdk.inapp.ui.InAppScreens
 import com.kirora.androidsdk.inapp.ui.InboxActions
+import com.kirora.androidsdk.inapp.ui.activeColorScheme
+import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraError
 import com.kirora.androidsdk.model.KiroraInAppEvent
 import com.kirora.androidsdk.model.KiroraInboxState
@@ -49,15 +51,25 @@ internal class InAppCalls(
     /** This client's [openInbox], by which it knows whether Kirora's inbox parts are still its own. */
     private val ownOpenInbox: () -> Unit = ::openInbox
 
+    /** In-app is on, and no other client has taken Kirora's parts over since. */
+    private val isActive: Boolean get() = !ended && InAppInboxUi.open === ownOpenInbox
+
     // ---- The client's life ---------------------------------------------------------------------
 
-    /** In-app is on, with [theme] over the workspace's. [keepsUser]: the client it replaces hands over its user. */
-    fun start(manager: InAppManager, theme: KiroraInboxTheme?, keepsUser: Boolean) {
+    /**
+     * In-app is on, drawn as [colorScheme] says, with [theme] over the workspace's.
+     * [keepsUser]: the client it replaces hands over its user.
+     */
+    fun start(manager: InAppManager, theme: KiroraInboxTheme?, colorScheme: KiroraColorScheme, keepsUser: Boolean) {
         this.manager = manager
-        InAppInboxUi.open = ownOpenInbox
-        InAppInboxUi.actions = { inboxActions }
-        // Before anything draws, so the inbox never shows first without it.
-        InAppInboxUi.theme.value = theme?.let(::checked)
+        val inboxTheme = theme?.let(::checked)
+        synchronized(InAppInboxUi) {
+            InAppInboxUi.open = ownOpenInbox
+            InAppInboxUi.actions = { inboxActions }
+            // Before anything draws, so nothing shows first without them.
+            InAppInboxUi.theme.value = inboxTheme
+            activeColorScheme.value = colorScheme
+        }
         // The last client's user isn't this one's: their inbox leaves the screen now, not at the next sign-in.
         if (!keepsUser) mainThread { if (InAppInboxUi.open === ownOpenInbox) InAppInboxUi.view.value = InboxView.EMPTY }
     }
@@ -66,16 +78,25 @@ internal class InAppCalls(
     fun end() {
         ended = true
         manager?.destroy()
-        if (InAppInboxUi.open !== ownOpenInbox) return
-        InAppInboxUi.open = null
-        InAppInboxUi.actions = null
+        synchronized(InAppInboxUi) {
+            if (InAppInboxUi.open !== ownOpenInbox) return
+            InAppInboxUi.open = null
+            InAppInboxUi.actions = null
+        }
         mainThread {
-            // Unless a client that replaced this one has set its own by now.
-            if (InAppInboxUi.open == null) {
-                InAppInboxUi.view.value = InboxView.EMPTY
-                InAppInboxUi.theme.value = null
+            // Locked, as a client that replaces this one may be setting its own on another thread.
+            synchronized(InAppInboxUi) {
+                if (InAppInboxUi.open == null) {
+                    InAppInboxUi.view.value = InboxView.EMPTY
+                    InAppInboxUi.theme.value = null
+                    activeColorScheme.value = KiroraColorScheme.SYSTEM
+                }
             }
         }
+    }
+
+    fun setColorScheme(scheme: KiroraColorScheme) {
+        synchronized(InAppInboxUi) { if (isActive) activeColorScheme.value = scheme }
     }
 
     // ---- Messages ------------------------------------------------------------------------------
@@ -140,8 +161,8 @@ internal class InAppCalls(
     }
 
     fun setInboxTheme(theme: KiroraInboxTheme?) {
-        if (ended || InAppInboxUi.open !== ownOpenInbox) return
-        InAppInboxUi.theme.value = theme?.let(::checked)
+        val inboxTheme = theme?.let(::checked)
+        synchronized(InAppInboxUi) { if (isActive) InAppInboxUi.theme.value = inboxTheme }
     }
 
     private fun checked(theme: KiroraInboxTheme) = CheckedInboxTheme(theme) { KiroraLogger.w(it) }

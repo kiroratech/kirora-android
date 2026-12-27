@@ -13,6 +13,9 @@ import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.kirora.androidsdk.inapp.ui.ModalContent
+import com.kirora.androidsdk.inapp.ui.activeColorScheme
+import com.kirora.androidsdk.inapp.ui.inAppWindow
+import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraInAppAction
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,7 +33,10 @@ internal class HtmlDeviceTest {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     @After
-    fun tearDown() = scope.cancel()
+    fun tearDown() {
+        scope.cancel()
+        activeColorScheme.value = KiroraColorScheme.SYSTEM
+    }
 
     private val opened = java.util.concurrent.CopyOnWriteArrayList<String>()
     private val tracked = java.util.concurrent.CopyOnWriteArrayList<String>()
@@ -91,6 +97,51 @@ internal class HtmlDeviceTest {
             }
         }
         height
+    }
+
+    /** Drawn as [scheme], what the page's `prefers-color-scheme` answers, then again once it's switched to [next]. */
+    private fun assertPageFollows(scheme: KiroraColorScheme, next: KiroraColorScheme, inWindow: Boolean) =
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            val delivery = delivery(box)
+            activeColorScheme.value = scheme
+            lateinit var display: MessageDisplay
+            lateinit var root: View
+            scenario.onActivity { activity ->
+                display = MessageDisplay(delivery, Hooks(), scope) { android.os.SystemClock.elapsedRealtime() }
+                if (inWindow) {
+                    val window = inAppWindow(activity, "test", {}, {}) { ModalContent(display, MutableTransitionState(true)) }
+                    window.show()
+                    root = window.window!!.decorView
+                } else {
+                    activity.setContentView(ComposeView(activity).apply { setContent { ModalContent(display, MutableTransitionState(true)) } })
+                    root = activity.window.decorView
+                }
+            }
+            fun assertPage(wanted: String) {
+                var answer: String? = null
+                val until = android.os.SystemClock.elapsedRealtime() + LOAD_MS
+                while (answer != wanted && android.os.SystemClock.elapsedRealtime() < until) {
+                    Thread.sleep(100)
+                    scenario.onActivity {
+                        if (!display.loading) webView(root)?.evaluateJavascript("matchMedia('(prefers-color-scheme: dark)').matches+' '+(window.kept||0)") { answer = it }
+                    }
+                }
+                assertEquals("$scheme to $next, in the SDK's window: $inWindow", wanted, answer)
+            }
+            fun page(dark: Boolean, kept: Int) = "\"$dark $kept\""
+            assertPage(page(scheme == KiroraColorScheme.DARK, 0))
+            scenario.onActivity { webView(root)!!.evaluateJavascript("window.kept=1", null) }
+            activeColorScheme.value = next
+            // The same page, not loaded again.
+            assertPage(page(next == KiroraColorScheme.DARK, 1))
+        }
+
+    @Test
+    fun aPagesOwnDarkStylesFollowTheMessage() {
+        for (inWindow in listOf(false, true)) {
+            assertPageFollows(KiroraColorScheme.LIGHT, KiroraColorScheme.DARK, inWindow)
+            assertPageFollows(KiroraColorScheme.DARK, KiroraColorScheme.LIGHT, inWindow)
+        }
     }
 
     private val box = """<div style="height:120px;background:#e5e9fa">Drawn by a web view</div>"""

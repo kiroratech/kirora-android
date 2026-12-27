@@ -22,7 +22,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -139,7 +138,7 @@ internal fun ModalContent(display: MessageDisplay, shown: MutableTransitionState
     val slide = with(density) { SLIDE.roundToPx() }
     val fromTop = settings.position == "top"
     val animation = display.message.animation
-    val dark = isSystemInDarkTheme()
+    val dark = isDark()
     val cover = if (filling) Palette(display.message.theme, dark).background else Color(settings.overlay)
     BarIconsOver(cover)
     Box(Modifier.fillMaxSize().semantics { paneTitle = display.words.messageWindow }.onceLoaded(display)) {
@@ -290,7 +289,7 @@ internal fun TooltipContent(
     val context = LocalContext.current
     val reducedMotion = remember { prefersReducedMotion(context) }
     val spotlight = settings.spotlight
-    val dark = isSystemInDarkTheme()
+    val dark = isDark()
     val root = step.root
     val arrowColor = Palette(display.message.theme, dark).let { palette ->
         palette.color((root as? Component.Container)?.backgroundColor ?: (root as? Component.Stack)?.backgroundColor) ?: palette.background

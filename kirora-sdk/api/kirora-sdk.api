@@ -76,6 +76,7 @@ public final class com/kirora/androidsdk/Kirora {
 	public final fun requestPushPermission (Landroid/content/Context;Lkotlin/coroutines/Continuation;)Ljava/lang/Object;
 	public final fun requestPushPermission (Landroid/content/Context;Lkotlin/jvm/functions/Function1;)V
 	public final fun resumeInApp ()V
+	public final fun setColorScheme (Lcom/kirora/androidsdk/model/KiroraColorScheme;)V
 	public static final fun setForegroundNotificationHandler (Lkotlin/jvm/functions/Function1;)V
 	public final fun setInboxTheme (Lcom/kirora/androidsdk/model/KiroraInboxTheme;)V
 	public final fun setPushConsent (ZLkotlin/coroutines/Continuation;)Ljava/lang/Object;
@@ -146,6 +147,15 @@ public final class com/kirora/androidsdk/model/KiroraApiError : com/kirora/andro
 	public final fun getRetryAfterMs ()Ljava/lang/Long;
 	public final fun getRetryable ()Z
 	public final fun getStatus ()I
+}
+
+public final class com/kirora/androidsdk/model/KiroraColorScheme : java/lang/Enum {
+	public static final field DARK Lcom/kirora/androidsdk/model/KiroraColorScheme;
+	public static final field LIGHT Lcom/kirora/androidsdk/model/KiroraColorScheme;
+	public static final field SYSTEM Lcom/kirora/androidsdk/model/KiroraColorScheme;
+	public static fun getEntries ()Lkotlin/enums/EnumEntries;
+	public static fun valueOf (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraColorScheme;
+	public static fun values ()[Lcom/kirora/androidsdk/model/KiroraColorScheme;
 }
 
 public class com/kirora/androidsdk/model/KiroraError : java/lang/Exception {
@@ -245,14 +255,14 @@ public final class com/kirora/androidsdk/model/KiroraInboxTheme {
 	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;)V
 	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;)V
 	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;)V
-	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;)V
-	public synthetic fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;Lcom/kirora/androidsdk/model/KiroraColorScheme;)V
+	public synthetic fun <init> (Ljava/util/Map;Ljava/lang/String;Ljava/lang/Integer;Ljava/lang/Integer;Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;Lcom/kirora/androidsdk/model/KiroraColorScheme;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public fun equals (Ljava/lang/Object;)Z
 	public final fun getBaseFontSize ()Ljava/lang/Integer;
 	public final fun getBorderRadius ()Ljava/lang/Integer;
 	public final fun getColors ()Ljava/util/Map;
 	public final fun getFontFamily ()Ljava/lang/String;
-	public final fun getMode ()Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
+	public final fun getMode ()Lcom/kirora/androidsdk/model/KiroraColorScheme;
 	public final fun getShadow ()Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
@@ -267,7 +277,7 @@ public final class com/kirora/androidsdk/model/KiroraInboxTheme$Builder {
 	public final fun color (Ljava/lang/String;Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
 	public final fun color (Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
 	public final fun fontFamily (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
-	public final fun mode (Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
+	public final fun mode (Lcom/kirora/androidsdk/model/KiroraColorScheme;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
 	public final fun shadow (Lcom/kirora/androidsdk/model/KiroraInboxTheme$Shadow;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Builder;
 }
 
@@ -280,15 +290,6 @@ public final class com/kirora/androidsdk/model/KiroraInboxTheme$Color {
 	public final fun getLight ()Ljava/lang/String;
 	public fun hashCode ()I
 	public fun toString ()Ljava/lang/String;
-}
-
-public final class com/kirora/androidsdk/model/KiroraInboxTheme$Mode : java/lang/Enum {
-	public static final field DARK Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
-	public static final field LIGHT Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
-	public static final field SYSTEM Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
-	public static fun getEntries ()Lkotlin/enums/EnumEntries;
-	public static fun valueOf (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
-	public static fun values ()[Lcom/kirora/androidsdk/model/KiroraInboxTheme$Mode;
 }
 
 public final class com/kirora/androidsdk/model/KiroraInboxTheme$Shadow : java/lang/Enum {
@@ -314,12 +315,13 @@ public final class com/kirora/androidsdk/model/KiroraOptions {
 	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
 	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;)V
 	public synthetic fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
-	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraInAppOptions;ZLkotlin/jvm/functions/Function1;Ljava/util/Set;Lcom/kirora/androidsdk/model/KiroraInboxTheme;)V
-	public synthetic fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraInAppOptions;ZLkotlin/jvm/functions/Function1;Ljava/util/Set;Lcom/kirora/androidsdk/model/KiroraInboxTheme;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
+	public fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraInAppOptions;ZLkotlin/jvm/functions/Function1;Ljava/util/Set;Lcom/kirora/androidsdk/model/KiroraInboxTheme;Lcom/kirora/androidsdk/model/KiroraColorScheme;)V
+	public synthetic fun <init> (Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraPushOptions;ZZZLcom/kirora/androidsdk/model/LogLevel;Ljava/lang/String;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lkotlin/jvm/functions/Function1;Lcom/kirora/androidsdk/model/KiroraInAppOptions;ZLkotlin/jvm/functions/Function1;Ljava/util/Set;Lcom/kirora/androidsdk/model/KiroraInboxTheme;Lcom/kirora/androidsdk/model/KiroraColorScheme;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getAllowCustomHtml ()Z
 	public final fun getApiUrl ()Ljava/lang/String;
 	public final fun getBeforeSend ()Lkotlin/jvm/functions/Function1;
 	public final fun getClientKey ()Ljava/lang/String;
+	public final fun getColorScheme ()Lcom/kirora/androidsdk/model/KiroraColorScheme;
 	public final fun getFetchUserToken ()Lkotlin/jvm/functions/Function1;
 	public final fun getHandleDeepLink ()Lkotlin/jvm/functions/Function1;
 	public final fun getHandleInAppAction ()Lkotlin/jvm/functions/Function1;
@@ -341,6 +343,7 @@ public final class com/kirora/androidsdk/model/KiroraOptions$Builder {
 	public final fun apiUrl (Ljava/lang/String;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
 	public final fun beforeSend (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
 	public final fun build ()Lcom/kirora/androidsdk/model/KiroraOptions;
+	public final fun colorScheme (Lcom/kirora/androidsdk/model/KiroraColorScheme;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
 	public final fun fetchUserToken (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
 	public final fun handleDeepLink (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;
 	public final fun handleInAppAction (Lkotlin/jvm/functions/Function1;)Lcom/kirora/androidsdk/model/KiroraOptions$Builder;

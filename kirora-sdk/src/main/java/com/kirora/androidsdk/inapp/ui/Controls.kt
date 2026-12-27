@@ -38,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -654,13 +655,42 @@ private fun Choice(label: String, style: androidx.compose.ui.text.TextStyle, sel
 
 // ---- textField (format 6.9) ------------------------------------------------------------------
 
+/** The countries of a phone field, light or dark as its message is. Closes with the message. */
+@Composable
+private fun CountryList(countries: List<Pair<String, String>>, chosen: Pair<String, String>, choose: (Pair<String, String>) -> Unit, closed: () -> Unit) {
+    val display = LocalDisplay.current
+    val context = LocalContext.current
+    val dark = LocalPalette.current.dark
+    val latestChoose by rememberUpdatedState(choose)
+    val latestClosed by rememberUpdatedState(closed)
+    DisposableEffect(display) {
+        display.covered(true)
+        onDispose { display.covered(false) }
+    }
+    DisposableEffect(context, dark) {
+        val theme = if (dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
+        val dialog = AlertDialog.Builder(context, theme)
+            .setTitle(display.words.country)
+            .setSingleChoiceItems(countries.map { "${it.first}  +${it.second}" }.toTypedArray(), countries.indexOf(chosen)) { dialog, which ->
+                latestChoose(countries[which])
+                dialog.dismiss()
+            }
+            .setOnDismissListener { latestClosed() }
+            .show()
+        onDispose {
+            dialog.setOnDismissListener(null)
+            dialog.dismiss()
+        }
+    }
+}
+
 @Composable
 internal fun MessageTextField(field: Component.TextField, modifier: Modifier) {
     val display = LocalDisplay.current
-    val context = LocalContext.current
     val palette = LocalPalette.current
     val target = problemTarget(field.questionId)
     val invalid = display.problems.containsKey(field.questionId)
+    var choosing by remember { mutableStateOf(false) }
     val typedKey = "${field.questionId}\u0000typed"
     val countryKey = "${field.questionId}\u0000country"
     val countries = field.countries
@@ -678,6 +708,9 @@ internal fun MessageTextField(field: Component.TextField, modifier: Modifier) {
             display.enter(field.questionId, text)
         }
     }
+    if (choosing && countries != null && country != null) {
+        CountryList(countries, country, choose = { store(typed, it) }, closed = { choosing = false })
+    }
     Column(modifier) {
         QuestionLabel(field)
         // A phone number's country sits inside the field's edge, before the number (as the web draws it).
@@ -692,18 +725,7 @@ internal fun MessageTextField(field: Component.TextField, modifier: Modifier) {
                             contentDescription = display.words.country
                             stateDescription = "${country.first} +${country.second}"
                         }
-                        .clickable {
-                            val labels = countries.map { "${it.first}  +${it.second}" }.toTypedArray()
-                            AlertDialog.Builder(context)
-                                .setTitle(display.words.country)
-                                .setSingleChoiceItems(labels, countries.indexOf(country)) { dialog, which ->
-                                    store(typed, countries[which])
-                                    dialog.dismiss()
-                                }
-                                .setOnDismissListener { display.covered(false) }
-                                .show()
-                            display.covered(true)
-                        }
+                        .clickable { choosing = true }
                         .drawBehind {
                             val x = if (layoutDirection == androidx.compose.ui.unit.LayoutDirection.Ltr) size.width - 0.5.dp.toPx() else 0.5.dp.toPx()
                             drawLine(edge, Offset(x, 0f), Offset(x, size.height), 1.dp.toPx())

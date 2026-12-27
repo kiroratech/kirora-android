@@ -12,13 +12,14 @@ need to do anything to upgrade.
   New: `KiroraPlacement` and `KiroraPlacementView`, `KiroraInboxButton` and
   `KiroraInboxButtonView`, `KiroraInbox` and `KiroraInboxView` (the inbox in your own screen),
   `Modifier.kiroraElement` and `KiroraElements.setElementId`, `openInbox()`, `closeInbox()`,
-  `setInboxTheme()`, `addInboxListener`, `getInboxMessages()`, `fetchNextInboxPage()`,
-  `openInboxMessage()`, `markInboxMessageRead()`, `markAllInboxMessagesRead()`,
-  `deleteInboxMessage()`, `addInAppListener`, `pauseInApp()`, `resumeInApp()` and `showMessage()`,
-  and the methods that remove those listeners. New options: `inApp`, `allowCustomHtml`,
-  `handleInAppAction`, `linkSchemes` and `inboxTheme`. See "In-app messages and the inbox" in the
-  README. **Action:** in-app messages are on by default and follow your workspace's setting. To keep
-  them off in this app, pass `inApp = KiroraInAppOptions(enabled = false)`.
+  `setInboxTheme()`, `setColorScheme()`, `addInboxListener`, `getInboxMessages()`,
+  `fetchNextInboxPage()`, `openInboxMessage()`, `markInboxMessageRead()`,
+  `markAllInboxMessagesRead()`, `deleteInboxMessage()`, `addInAppListener`, `pauseInApp()`,
+  `resumeInApp()` and `showMessage()`, and the methods that remove those listeners. New options:
+  `inApp`, `allowCustomHtml`, `handleInAppAction`, `linkSchemes`, `inboxTheme` and `colorScheme`.
+  See "In-app messages and the inbox" in the README. **Action:** in-app messages are on by default
+  and follow your workspace's setting. To keep them off in this app, pass
+  `inApp = KiroraInAppOptions(enabled = false)`.
 - **`KiroraOptions.Builder`**, for Java apps: set only the options you need.
 - **`AuthenticationFailureReason`**, the name our other SDKs use for `AuthFailureReason`. In Kotlin you
   can use either name; Java apps keep using `AuthFailureReason`.

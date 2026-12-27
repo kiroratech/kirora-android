@@ -27,8 +27,8 @@ public class KiroraInboxTheme @JvmOverloads constructor(
     public val borderRadius: Int? = null,
     /** The panel's shadow, where it doesn't fill the screen (on a tablet); [Shadow.LARGE] by default. */
     public val shadow: Shadow? = null,
-    /** [Mode.LIGHT] or [Mode.DARK] for an app with its own dark-mode switch; as the device is set by default. */
-    public val mode: Mode = Mode.SYSTEM
+    /** For an inbox drawn differently from in-app messages; left out, it follows [KiroraOptions.colorScheme]. */
+    public val mode: KiroraColorScheme? = null
 ) {
     /** A hex colour (`#rgb`, `#rrggbb` or `#rrggbbaa`) for light mode and one for dark. */
     public class Color(public val light: String, public val dark: String) {
@@ -42,13 +42,6 @@ public class KiroraInboxTheme @JvmOverloads constructor(
 
     public enum class Shadow { NONE, SMALL, LARGE }
 
-    public enum class Mode {
-        /** As the device is set. */
-        SYSTEM,
-        LIGHT,
-        DARK
-    }
-
     /** For Java: each setter returns the builder. */
     public class Builder {
         private val colors = LinkedHashMap<String, Color>()
@@ -56,7 +49,7 @@ public class KiroraInboxTheme @JvmOverloads constructor(
         private var baseFontSize: Int? = null
         private var borderRadius: Int? = null
         private var shadow: Shadow? = null
-        private var mode: Mode = Mode.SYSTEM
+        private var mode: KiroraColorScheme? = null
 
         /** The same colour in both modes. */
         public fun color(name: String, hex: String): Builder = apply { colors[name] = Color(hex) }
@@ -65,7 +58,7 @@ public class KiroraInboxTheme @JvmOverloads constructor(
         public fun baseFontSize(size: Int?): Builder = apply { baseFontSize = size }
         public fun borderRadius(radius: Int?): Builder = apply { borderRadius = radius }
         public fun shadow(shadow: Shadow?): Builder = apply { this.shadow = shadow }
-        public fun mode(mode: Mode): Builder = apply { this.mode = mode }
+        public fun mode(mode: KiroraColorScheme?): Builder = apply { this.mode = mode }
         public fun build(): KiroraInboxTheme = KiroraInboxTheme(LinkedHashMap(colors), fontFamily, baseFontSize, borderRadius, shadow, mode)
     }
 

@@ -15,10 +15,12 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
@@ -232,7 +234,14 @@ private val LocalBehindBars = staticCompositionLocalOf<(ComposeColor) -> Unit> {
 @Composable
 internal fun BarIconsOver(color: ComposeColor) {
     val tell = LocalBehindBars.current
+    // Read so that it's told again when it changes: the app's own screen, seen through [color], may have too.
+    val scheme = activeColorScheme.value
     SideEffect { tell(color) }
+    LaunchedEffect(tell, color, scheme) {
+        // An app drawn with Compose sets its own bars a frame after its switch.
+        repeat(2) { withFrameNanos { } }
+        tell(color)
+    }
 }
 
 /**
@@ -241,9 +250,9 @@ internal fun BarIconsOver(color: ComposeColor) {
  */
 internal fun inAppWindow(activity: Activity, what: String, back: () -> Unit, failed: () -> Unit, content: @Composable () -> Unit): ComponentDialog {
     val dialog = ComponentDialog(activity, R.style.Kirora_InAppWindow)
-    // A light screen has dark icons.
-    val app = if (activity.window.bars().isAppearanceLightStatusBars) ComposeColor.White else ComposeColor.Black
     val behindBars: (ComposeColor) -> Unit = { color ->
+        // A light screen has dark icons.
+        val app = if (activity.window.bars().isAppearanceLightStatusBars) ComposeColor.White else ComposeColor.Black
         val light = color.compositeOver(app).luminance() > 0.5f
         dialog.window?.bars()?.apply {
             isAppearanceLightStatusBars = light

@@ -25,6 +25,7 @@ import com.kirora.androidsdk.model.AuthFailureReason
 import com.kirora.androidsdk.model.BeforeSendEvent
 import com.kirora.androidsdk.model.EventDropReason
 import com.kirora.androidsdk.model.KiroraApiError
+import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraContext
 import com.kirora.androidsdk.model.KiroraError
 import com.kirora.androidsdk.model.KiroraInAppAction
@@ -506,7 +507,7 @@ public class Kirora internal constructor(
             } else {
                 newInAppManager.presenter = InAppScreens(application, screensClient(newInAppManager), { processLifecycle() }, context.activity() ?: ResumedActivity.get())
             }
-            inAppCalls.start(newInAppManager, this.options.inboxTheme, keepsUser = carriedUser != null)
+            inAppCalls.start(newInAppManager, this.options.inboxTheme, this.options.colorScheme, keepsUser = carriedUser != null)
         } else {
             // Off in this app now: an earlier version or build may have saved a user's messages here.
             inAppLeftovers = InAppLeftovers(InAppManager.directory(app, namespace), identity, scope, environment.io, ::trackingAllowed, environment.clock)
@@ -1260,10 +1261,20 @@ public class Kirora internal constructor(
     }
 
     /**
-     * Restyles Kirora's inbox button, panel and list, replacing [KiroraOptions.inboxTheme]: for an app
-     * with its own dark-mode switch, say. What's drawn changes at once, an open panel included.
-     * With null, the inbox goes back to the workspace's theme. An invalid value is left out, with
-     * a warning logged, and the rest still apply. Nothing happens while in-app is off.
+     * Draws in-app messages and the inbox light, dark or as the device is set, replacing
+     * [KiroraOptions.colorScheme]: for an app with its own dark-mode switch. A message on screen and an
+     * open inbox change at once, and the customer keeps their answers and place. An inbox theme with a
+     * `mode` keeps it. Not kept after a restart, so set it each time. Nothing happens while in-app is off.
+     */
+    public fun setColorScheme(scheme: KiroraColorScheme) {
+        inAppCalls.setColorScheme(scheme)
+    }
+
+    /**
+     * Restyles Kirora's inbox button, panel and list, replacing [KiroraOptions.inboxTheme].
+     * What's drawn changes at once, an open panel included. With null, the inbox goes back to the
+     * workspace's theme. An invalid value is left out, with a warning logged, and the rest still
+     * apply. Nothing happens while in-app is off.
      */
     public fun setInboxTheme(theme: KiroraInboxTheme?) {
         inAppCalls.setInboxTheme(theme)

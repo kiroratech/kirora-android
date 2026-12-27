@@ -86,6 +86,12 @@ public class KiroraOptions private constructor(
      * `Kirora.setInboxTheme`. It never changes in-app messages.
      */
     public val inboxTheme: KiroraInboxTheme?,
+    /**
+     * Whether in-app messages and the inbox are drawn light, dark or as the device is set. For an app
+     * with its own dark-mode switch: change it later with `Kirora.setColorScheme`. An [inboxTheme]
+     * with a `mode` keeps it for the inbox.
+     */
+    public val colorScheme: KiroraColorScheme,
     @Suppress("UNUSED_PARAMETER") all: Unit
 ) {
     /**
@@ -107,7 +113,8 @@ public class KiroraOptions private constructor(
         onAuthenticationFailed: ((reason: AuthFailureReason) -> Unit)? = null
     ) : this(
         clientKey, fetchUserToken, push, requireTrackingConsent, trackSessions, trackAppLifecycle, logLevel, apiUrl,
-        beforeSend, handleDeepLink, onAuthenticationFailed, KiroraInAppOptions(), false, null, emptySet(), null, Unit
+        beforeSend, handleDeepLink, onAuthenticationFailed, KiroraInAppOptions(), false, null, emptySet(), null,
+        KiroraColorScheme.SYSTEM, Unit
     )
 
     /**
@@ -130,11 +137,12 @@ public class KiroraOptions private constructor(
         allowCustomHtml: Boolean = false,
         handleInAppAction: ((action: KiroraInAppAction) -> Unit)? = null,
         linkSchemes: Set<String> = emptySet(),
-        inboxTheme: KiroraInboxTheme? = null
+        inboxTheme: KiroraInboxTheme? = null,
+        colorScheme: KiroraColorScheme = KiroraColorScheme.SYSTEM
     ) : this(
         clientKey, fetchUserToken, push, requireTrackingConsent, trackSessions, trackAppLifecycle, logLevel, apiUrl,
         beforeSend, handleDeepLink, onAuthenticationFailed, inApp, allowCustomHtml, handleInAppAction, linkSchemes,
-        inboxTheme, Unit
+        inboxTheme, colorScheme, Unit
     )
 
     internal fun withClientKey(key: String) = KiroraOptions(
@@ -153,7 +161,8 @@ public class KiroraOptions private constructor(
         allowCustomHtml = allowCustomHtml,
         handleInAppAction = handleInAppAction,
         linkSchemes = linkSchemes,
-        inboxTheme = inboxTheme
+        inboxTheme = inboxTheme,
+        colorScheme = colorScheme
     )
 
     /** For Java: set only the options you need. Each setter returns the builder. */
@@ -173,6 +182,7 @@ public class KiroraOptions private constructor(
         private var handleInAppAction: ((action: KiroraInAppAction) -> Unit)? = null
         private var linkSchemes: Set<String> = emptySet()
         private var inboxTheme: KiroraInboxTheme? = null
+        private var colorScheme = KiroraColorScheme.SYSTEM
 
         public fun fetchUserToken(fetch: (suspend () -> String?)?): Builder = apply { fetchUserToken = fetch }
         public fun push(options: KiroraPushOptions?): Builder = apply { push = options }
@@ -190,6 +200,7 @@ public class KiroraOptions private constructor(
         public fun handleInAppAction(handler: ((action: KiroraInAppAction) -> Unit)?): Builder = apply { handleInAppAction = handler }
         public fun linkSchemes(schemes: Set<String>): Builder = apply { linkSchemes = schemes }
         public fun inboxTheme(theme: KiroraInboxTheme?): Builder = apply { inboxTheme = theme }
+        public fun colorScheme(scheme: KiroraColorScheme): Builder = apply { colorScheme = scheme }
 
         public fun build(): KiroraOptions = KiroraOptions(
             clientKey = clientKey,
@@ -207,7 +218,8 @@ public class KiroraOptions private constructor(
             allowCustomHtml = allowCustomHtml,
             handleInAppAction = handleInAppAction,
             linkSchemes = linkSchemes,
-            inboxTheme = inboxTheme
+            inboxTheme = inboxTheme,
+            colorScheme = colorScheme
         )
     }
 }

@@ -425,7 +425,8 @@ KiroraInbox(Modifier.fillMaxSize())
 ```
 
 To change how the button and inbox look, set `inboxTheme`. What you set wins over your workspace's
-theme, and what you leave out keeps it. In-app messages don't change.
+theme, and what you leave out keeps it. In-app messages don't change. To set light or dark for both,
+see [Light and dark](#light-and-dark).
 
 ```kotlin
 KiroraOptions(
@@ -433,14 +434,13 @@ KiroraOptions(
     inboxTheme = KiroraInboxTheme(
         colors = mapOf("accent" to KiroraInboxTheme.Color(light = "#0A7F5A", dark = "#5FD3AE")),
         fontFamily = "inter",   // res/font/inter.ttf, or a font family on the device
-        baseFontSize = 17,      // 12 to 20
-        mode = KiroraInboxTheme.Mode.SYSTEM
+        baseFontSize = 17       // 12 to 20
     )
 )
 ```
 
-Call `kirora.setInboxTheme(theme)` to change it later, such as when the customer uses your app's
-own dark-mode switch. An open inbox changes at once, and `null` goes back to your workspace's theme.
+Call `kirora.setInboxTheme(theme)` to change it later. An open inbox changes at once, and
+`null` goes back to your workspace's theme.
 `borderRadius` and `shadow` change the panel only on wide screens, because it fills a phone's
 screen. If your build shrinks resources, keep a font you name here with
 `tools:keep="@font/inter"` in `res/raw/keep.xml`.
@@ -451,6 +451,29 @@ end. `unreadCount` always covers the whole inbox.
 To draw your own list, take the messages from `addInboxListener`. Then use `openInboxMessage`,
 `markInboxMessageRead`, `markAllInboxMessagesRead` and `deleteInboxMessage`. At the end of the list,
 call `fetchNextInboxPage()` while the listener's `hasMore` is true.
+
+### Light and dark
+
+In-app messages and the inbox follow the device's light or dark setting. They also follow a theme your
+app forces with Android's own setting, such as `AppCompatDelegate.setDefaultNightMode`.
+
+If your app has its own dark-mode switch that changes only its Compose theme, set `colorScheme` to
+match:
+
+```kotlin
+KiroraOptions(
+    clientKey = "kirora_pk_...",
+    colorScheme = KiroraColorScheme.DARK   // LIGHT, DARK or SYSTEM (the default)
+)
+```
+
+When the customer uses the switch, call `kirora.setColorScheme(KiroraColorScheme.LIGHT)`. A message on
+screen changes at once, and the customer keeps their answers and their place. The SDK doesn't
+remember this choice after a restart, so set it each time your app starts.
+
+The inbox follows `colorScheme` too, unless `inboxTheme` has a `mode`. Messages with custom HTML use
+their own styles. To support dark mode in one, use the CSS `prefers-color-scheme` media query, which
+follows `colorScheme`.
 
 ### Links, actions and events
 

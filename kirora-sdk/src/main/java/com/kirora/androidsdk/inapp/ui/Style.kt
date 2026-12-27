@@ -5,11 +5,13 @@ import android.content.Context
 import android.graphics.Typeface
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -46,11 +48,23 @@ import com.kirora.androidsdk.inapp.MessageReader
 import com.kirora.androidsdk.inapp.Padding
 import com.kirora.androidsdk.inapp.TextStyle
 import com.kirora.androidsdk.inapp.Theme
+import com.kirora.androidsdk.model.KiroraColorScheme
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+/** The active client's `colorScheme`, for messages and the inbox: what's on screen redraws when it changes. */
+internal val activeColorScheme = mutableStateOf(KiroraColorScheme.SYSTEM)
+
+/** Whether to draw dark: as [own] says, or without one, the client's `colorScheme`. */
+@Composable
+internal fun isDark(own: KiroraColorScheme? = null): Boolean = when (own ?: activeColorScheme.value) {
+    KiroraColorScheme.SYSTEM -> isSystemInDarkTheme()
+    KiroraColorScheme.LIGHT -> false
+    KiroraColorScheme.DARK -> true
+}
 
 /** A message's theme in the host's colour mode (format 8.2). */
 internal class Palette(val theme: Theme, val dark: Boolean) {

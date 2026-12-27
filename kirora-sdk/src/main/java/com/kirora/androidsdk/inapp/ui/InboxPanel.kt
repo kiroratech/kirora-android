@@ -17,7 +17,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -119,6 +118,7 @@ import com.kirora.androidsdk.inapp.InboxView
 import com.kirora.androidsdk.inapp.InboxWords
 import com.kirora.androidsdk.inapp.MessageReader
 import com.kirora.androidsdk.inapp.Theme
+import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraInboxMessage
 import com.kirora.androidsdk.model.KiroraInboxTheme
 import com.kirora.androidsdk.ui.InAppInboxUi
@@ -164,8 +164,8 @@ internal fun InboxActions.closingOnLinks(close: () -> Unit): InboxActions = obje
 internal class InboxLook(look: JsonObject?, app: CheckedInboxTheme? = null) {
     private val settings = look?.get("settings") as? JsonObject
     val theme: Theme = (MessageReader.theme(look?.get("theme")) ?: DEFAULT_THEME).let { app?.over(it) ?: it }
-    /** Dark or light as the app's theme sets it; null as the device is set. */
-    val dark: Boolean? = app?.dark
+    /** The inbox's own, as the app's theme sets it; null when it follows the messages'. */
+    val mode: KiroraColorScheme? = app?.mode
     /** The panel's shadow, where it doesn't fill the screen. */
     val shadow: KiroraInboxTheme.Shadow = app?.shadow ?: KiroraInboxTheme.Shadow.LARGE
     /** Text sizes as drawn, over the 16 they're written for. */
@@ -204,7 +204,7 @@ internal class InboxLook(look: JsonObject?, app: CheckedInboxTheme? = null) {
 @Composable
 internal fun InboxPanel(view: InboxView, actions: InboxActions) {
     val look = rememberInboxLook(view)
-    val dark = look.dark ?: isSystemInDarkTheme()
+    val dark = isDark(look.mode)
     val palette = remember(look, dark) { Palette(look.theme, dark) }
     InboxStyle(look, palette) {
         BoxWithConstraints(
@@ -242,7 +242,7 @@ internal fun InboxPanel(view: InboxView, actions: InboxActions) {
 @Composable
 internal fun PlacedInbox(view: InboxView, actions: InboxActions, modifier: Modifier, list: LazyListState = rememberLazyListState()) {
     val look = rememberInboxLook(view)
-    val dark = look.dark ?: isSystemInDarkTheme()
+    val dark = isDark(look.mode)
     val palette = remember(look, dark) { Palette(look.theme, dark) }
     InboxStyle(look, palette) {
         // Its title isn't shown, as the app's screen has its own; TalkBack still hears it.
