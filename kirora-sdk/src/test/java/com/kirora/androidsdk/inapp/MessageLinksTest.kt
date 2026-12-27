@@ -78,6 +78,15 @@ internal class MessageLinksTest {
         assertEquals(LINK, opened)
     }
 
+    /** Android tells `Https` from `https` when it looks for what opens a link. */
+    @Test
+    fun aSchemeWithCapitalLettersOpensToo() {
+        assertTrue(links.open("Https://example.com/Sale"))
+        assertEquals("https://example.com/Sale", opened)
+        assertTrue(links.open("ExampleApp://orders"))
+        assertEquals("exampleapp://orders", opened)
+    }
+
     @Test
     fun theAppsOwnHandlerComesFirst() {
         var asked = false

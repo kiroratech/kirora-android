@@ -15,8 +15,10 @@ import com.kirora.androidsdk.net.FakeStream
 import com.kirora.androidsdk.waitUntil
 import com.kirora.androidsdk.waitUntilOnMain
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -688,8 +690,7 @@ internal class InAppStreamTest : KiroraTestBase() {
     }
 
     /** A client with two inbox messages, the first unread. */
-    private suspend fun withInbox(): Kirora {
-        val kirora = client()
+    private suspend fun withInbox(kirora: Kirora = client()): Kirora {
         kirora.identify(jwt("user-a"))
         foreground()
         val first = stream(1)
@@ -793,6 +794,82 @@ internal class InAppStreamTest : KiroraTestBase() {
         kirora.markInboxMessageRead(UNREAD, true)
         delay(300)
         assertEquals(1, fake.sentInAppReports.count { it.get("type").asString == "displayed" })
+    }
+
+    @Test
+    fun changesMadeDuringASignInKeepTheirOrder() = runBlocking {
+        val gates = List(5) { CompletableDeferred<String?>() }
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        val kirora = withInbox(client(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false,
+            fetchUserToken = { gates[asked.getAndIncrement()].await() })))
+        // The same user again, whose inbox is there. A few times, as calls that all go on together may keep their order by luck.
+        for ((round, gate) in gates.withIndex()) {
+            fake.inboxCalls.clear()
+            val signIn = launch(Dispatchers.Default) { kirora.identify() }
+            waitUntil(message = "signing in") { asked.get() == round + 1 }
+            val answered = java.util.concurrent.atomic.AtomicInteger()
+            for (step in 1..6) kirora.markInboxMessageReadAsync(UNREAD, step % 2 == 1) { answered.incrementAndGet() }
+            kirora.deleteInboxMessageAsync("gone") { answered.incrementAndGet() }
+            assertTrue("they wait for it", fake.inboxCalls.isEmpty())
+            gate.complete(jwt("user-a", nonce = "$round"))
+            waitUntilOnMain(message = "answered") { answered.get() == 7 }
+            assertEquals((1..6).map { "read $UNREAD ${it % 2 == 1}" } + "delete gone", fake.inboxCalls.toList())
+            signIn.join()
+        }
+    }
+
+    @Test
+    fun deletingAndOpeningTakeTheirTurnAndAFailureDoesntStopTheNext() = runBlocking {
+        val kirora = withInbox()
+        fake.inboxResponder = { call ->
+            if (fake.inboxCalls.size == 1) Thread.sleep(200)
+            if (call.startsWith("delete")) FakeKiroraApiService.error<Any>(503) else null
+        }
+        val answered = java.util.concurrent.atomic.AtomicInteger()
+        kirora.openInboxMessage(UNREAD)
+        kirora.markInboxMessageReadAsync(UNREAD, false) { answered.incrementAndGet() }
+        kirora.deleteInboxMessageAsync(READ) { answered.incrementAndGet() }
+        kirora.markInboxMessageReadAsync(UNREAD, true) { answered.incrementAndGet() }
+        waitUntilOnMain(message = "answered") { answered.get() == 3 }
+        assertEquals(listOf("read $UNREAD true", "read $UNREAD false", "delete $READ", "read $UNREAD true"), fake.inboxCalls.toList())
+        assertEquals("the refused delete is undone", 2, kirora.getInboxMessages().size)
+    }
+
+    @Test
+    fun signingOutLetsInboxChangesMadeBeforeItBeSentAsThatUser() = runBlocking {
+        val kirora = withInbox()
+        val auths = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        fake.inboxAuths = auths
+        fake.inboxResponder = { Thread.sleep(150); null }
+        kirora.openInboxMessage(UNREAD)
+        kirora.deleteInboxMessageAsync(READ)
+        kirora.markAllInboxMessagesReadAsync()
+        kirora.logout()
+        assertEquals(listOf("read $UNREAD true", "delete $READ", "read-all"), fake.inboxCalls.toList())
+        assertEquals(setOf("Bearer ${jwt("user-a")}"), auths.toSet())
+        assertTrue(kirora.getInboxMessages().isEmpty())
+    }
+
+    /** Side by side, a slow first request would arrive last and win. */
+    @Test
+    fun quickReadChangesReachKiroraOneAtATimeInTheirOrder() = runBlocking {
+        val kirora = withInbox()
+        val finished = CopyOnWriteArrayList<String>()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        fake.inboxResponder = { call ->
+            // The earlier the call, the slower Kirora answers it.
+            Thread.sleep(maxOf(0L, 200L - 50L * calls.getAndIncrement()))
+            finished.add(call)
+            null
+        }
+        val answered = java.util.concurrent.atomic.AtomicInteger()
+        for (read in listOf(true, false, true)) kirora.markInboxMessageReadAsync(UNREAD, read) { answered.incrementAndGet() }
+        kirora.markAllInboxMessagesReadAsync { answered.incrementAndGet() }
+        kirora.markInboxMessageReadAsync(UNREAD, false) { answered.incrementAndGet() }
+        waitUntil(message = "here at once") { !kirora.getInboxMessages().single { it.messageId == UNREAD }.read && finished.size < 5 }
+        waitUntilOnMain(message = "answered") { answered.get() == 5 }
+        assertEquals(listOf("read $UNREAD true", "read $UNREAD false", "read $UNREAD true", "read-all", "read $UNREAD false"), finished.toList())
+        assertFalse(kirora.getInboxMessages().single { it.messageId == UNREAD }.read)
     }
 
     @Test
@@ -1838,6 +1915,26 @@ internal class InAppStreamTest : KiroraTestBase() {
         val askedAt = System.currentTimeMillis()
         waitUntil(message = "drawn") { presenter.drawn.size == 1 }
         assertTrue(System.currentTimeMillis() - askedAt >= 500)
+    }
+
+    @Test
+    fun notYetWithATimeThatHasPassedIsntAskedAgainAtOnce() = runBlocking {
+        fake.confirmResponder = { _, _ ->
+            FakeKiroraApiService.confirmAnswer("notYet", retryAt = "2026-12-20T10:00:00.000Z", serverTime = "2026-12-20T10:00:00.000Z")
+        }
+        val kirora = client()
+        kirora.inApp!!.presenter = FakePresenter()
+        kirora.identify(jwt("user-a"))
+        foreground()
+        stream(1).apply {
+            connected()
+            delivery(deliveryJson())
+        }
+        waitUntil(message = "asked again") { fake.inAppConfirms.size >= 2 }
+        val asked = fake.inAppConfirms.size
+        Thread.sleep(500)
+        // Each at least confirmRetryMs (50 ms) after the last.
+        assertTrue("${fake.inAppConfirms.size - asked}", fake.inAppConfirms.size - asked <= 11)
     }
 
     @Test

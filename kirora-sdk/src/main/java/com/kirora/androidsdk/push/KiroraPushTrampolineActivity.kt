@@ -209,7 +209,8 @@ internal class KiroraPushTrampolineActivity : Activity() {
                 return false
             }
             // Browsable only, as for a link from a web page: never a screen the app keeps internal.
-            val view = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+            // The scheme in small letters, as Android tells `Https` from `https`.
+            val view = Intent(Intent.ACTION_VIEW, uri.normalizeScheme()).addCategory(Intent.CATEGORY_BROWSABLE)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
             val own = Intent(view).setPackage(packageName)
             try {

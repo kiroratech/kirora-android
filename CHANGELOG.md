@@ -53,6 +53,9 @@ need to do anything to upgrade.
   in before the call finished, the choice could be recorded for the new user. It's now always recorded
   for the user it was made for, or the call fails.
   **Action:** none.
+- **Push links with capital letters in the scheme**, such as `Https://example.com`. Tapping the
+  notification opened the app instead of the link. The link now opens.
+  **Action:** none.
 
 ## 0.1.0 (2026-11-23)
 

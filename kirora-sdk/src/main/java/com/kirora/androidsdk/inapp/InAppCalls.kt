@@ -19,6 +19,8 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -168,26 +170,30 @@ internal class InAppCalls(
     private fun checked(theme: KiroraInboxTheme) = CheckedInboxTheme(theme) { KiroraLogger.w(it) }
 
     suspend fun markInboxMessageRead(messageId: String, read: Boolean) =
-        inboxCall("the inbox message was not updated") { it.markInboxRead(messageId, read) }
+        inboxCall("the inbox message was not updated") { session, placed -> session.markInboxRead(messageId, read, placed) }
 
-    suspend fun markAllInboxMessagesRead() = inboxCall("the inbox was not updated") { it.markAllInboxRead() }
+    suspend fun markAllInboxMessagesRead() = inboxCall("the inbox was not updated") { session, placed -> session.markAllInboxRead(placed) }
 
     suspend fun deleteInboxMessage(messageId: String) =
-        inboxCall("the inbox message was not deleted") { it.deleteInboxMessage(messageId) }
+        inboxCall("the inbox message was not deleted") { session, placed -> session.deleteInboxMessage(messageId, placed) }
 
     suspend fun fetchNextInboxPage() {
         // With in-app off there is no older page, as `hasMore` says.
         if (manager == null && setupError() == null) return
-        inboxCall("the inbox's older messages were not loaded") { it.fetchNextInboxPage() }
+        inboxCall("the inbox's older messages were not loaded") { session, placed ->
+            // Not a change, so nothing waits for it.
+            placed()
+            session.fetchNextInboxPage()
+        }
     }
 
     /** [onInApp] runs on the main thread when the app takes its link, or opens it in a screen of its own. */
     fun openInboxMessage(messageId: String, button: Int?, onInApp: () -> Unit = {}) {
         val manager = manager ?: return
-        callbackScope.launch {
+        // Begun by the caller, as in [runAsync].
+        callbackScope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                identity.applied()
-                val url = manager.openInboxMessage(messageId, button) ?: return@launch
+                val url = inTurn(manager) { session, placed -> session?.openInboxMessage(messageId, button, placed) } ?: return@launch
                 withContext(Dispatchers.Main) { screens?.openLink(url, onInApp) }
             } catch (e: CancellationException) {
                 throw e
@@ -222,13 +228,41 @@ internal class InAppCalls(
 
     // ---- Calls ---------------------------------------------------------------------------------
 
-    private suspend fun inboxCall(failure: String, call: suspend (InAppManager) -> Unit) {
+    /** Held by a call until its change has its place among its session's, so those waiting for a sign-in keep their order. */
+    private val placing = Mutex()
+
+    /**
+     * Runs [call] after the changes called before it have their places. It's given the session of the
+     * user it was called for (null: nobody), and calls `placed` once its own change has its place.
+     */
+    private suspend fun <T> inTurn(manager: InAppManager, call: suspend (InAppSession?, placed: () -> Unit) -> T): T {
+        val session = manager.sessionForThisCall()
+        placing.lock()
+        var held = true
+        val placed = {
+            if (held) {
+                held = false
+                placing.unlock()
+            }
+        }
+        try {
+            return call(session(), placed)
+        } finally {
+            placed()
+        }
+    }
+
+    /** Waits until the changes made before this in [session]'s inbox are sent, or failed: at a sign-out. */
+    suspend fun inboxChangesSent(session: InAppSession) {
+        placing.withLock { }
+        session.inboxChangesSent()
+    }
+
+    private suspend fun inboxCall(failure: String, call: suspend (InAppSession, placed: () -> Unit) -> Unit) {
         setupError()?.let { throw KiroraError(it) }
         val manager = manager ?: throw KiroraError("in-app messages are off in this app")
         withKiroraErrors(failure) {
-            // After a sign-in called before it: on that user's inbox, never the previous one's.
-            identity.applied()
-            call(manager)
+            inTurn(manager) { session, placed -> call(session ?: throw KiroraError("nobody is signed in"), placed) }
         }
     }
 
@@ -247,7 +281,8 @@ internal class InAppCalls(
 
     /** Runs [call] for a caller outside coroutines; [onResult] gets null once done, or the error, on the main thread. */
     fun runAsync(what: String, onResult: ((KiroraError?) -> Unit)?, call: suspend () -> Unit) {
-        callbackScope.launch {
+        // Begun by the caller, so calls made one after the other begin in that order.
+        callbackScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val error = try {
                 call()
                 null

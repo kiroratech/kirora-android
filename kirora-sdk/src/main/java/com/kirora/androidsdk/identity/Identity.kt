@@ -242,6 +242,25 @@ internal class Identity(
         }
     }
 
+    /**
+     * As [userForThisCall], for in-app: it answers as soon as in-app works for the user signing in,
+     * and a sign-in that failed leaves whoever was signed in before it.
+     */
+    @Synchronized
+    fun appliedUserForThisCall(): suspend () -> SignedInUser? {
+        val call = calls.get()
+        val underWay = applying?.takeUnless { it.done.isCompleted }
+        val now = user
+        return {
+            if (underWay == null) {
+                now
+            } else {
+                underWay.done.await()
+                synchronized(this) { user?.takeIf { it === underWay.user || call == calls.get() } }
+            }
+        }
+    }
+
     /** Whether [applied] would wait. */
     val isApplying: Boolean
         get() = applying?.done?.isCompleted == false

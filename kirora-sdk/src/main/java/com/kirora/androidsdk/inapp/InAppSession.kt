@@ -30,6 +30,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -609,8 +610,8 @@ internal class InAppSession(
                 }
             }
             "notYet" -> {
-                // Kirora's time, read against Kirora's clock.
-                waiting.notBefore = answer.retryAt?.let { it - offset } ?: (deps.clock() + deps.timing.confirmRetryMs)
+                // Kirora's time, read against Kirora's clock. One that has passed mustn't ask again at once, over and over.
+                waiting.notBefore = maxOf(answer.retryAt?.let { it - offset } ?: 0L, deps.clock() + deps.timing.confirmRetryMs)
                 return
             }
             else -> {
@@ -706,6 +707,11 @@ internal class InAppSession(
 
     /** One older page at a time, so two asking at once load it once. */
     private val paging = Mutex()
+    /** Held while an inbox change is on its way to Kirora. */
+    private val inboxChanges = Mutex()
+    @Volatile private var changesStopped = false
+    /** For a change nobody waits for. Not [scope], as a sign-out lets the changes made before it be sent. */
+    private val changeScope = CoroutineScope(SupervisorJob() + dispatcher)
 
     /**
      * Loads the next older page of the inbox (`GET /inbox`) and adds it to what's held. Nothing
@@ -733,45 +739,85 @@ internal class InAppSession(
      * Kirora, whose answer holds the count. The first read is the message's `displayed` (format
      * 15.2). Throws when Kirora refuses, after undoing it here.
      */
-    suspend fun markInboxRead(messageId: String, read: Boolean) {
-        val change = withContext(dispatcher) {
-            inbox.setRead(messageId, read)?.also { change ->
-                if (change.firstRead) report(inboxReport(change.entry, "displayed"))
-            }
-        } ?: throw KiroraError("there is no inbox message $messageId")
-        try {
-            val answer = inboxCall { api, auth ->
-                api.setInboxRead(messageId, JsonObject().apply { addProperty("read", read) }, auth)
-            }
-            withContext(dispatcher) {
-                inbox.readDone(change, answer)
-                save()
-            }
-        } catch (e: Exception) {
-            withContext(NonCancellable + dispatcher) {
-                inbox.readFailed(change)
-                save()
-            }
-            throw e
-        }
+    suspend fun markInboxRead(messageId: String, read: Boolean, placed: () -> Unit = {}) {
+        val found = changeInOrder(
+            placed,
+            change = {
+                inbox.setRead(messageId, read)?.also { change ->
+                    if (change.firstRead) report(inboxReport(change.entry, "displayed"))
+                }
+            },
+            send = { inboxCall { api, auth -> api.setInboxRead(messageId, JsonObject().apply { addProperty("read", read) }, auth) } },
+            done = inbox::readDone,
+            undo = inbox::readFailed
+        )
+        if (!found) throw KiroraError("there is no inbox message $messageId")
     }
 
     /** Marks every inbox message read, on every device. Throws when Kirora refuses, after undoing it here. */
-    suspend fun markAllInboxRead() {
-        val allRead = withContext(dispatcher) { inbox.setAllRead() }
+    suspend fun markAllInboxRead(placed: () -> Unit = {}) {
+        changeInOrder(
+            placed,
+            change = inbox::setAllRead,
+            send = { inboxCall { api, auth -> api.readAllInbox(auth) } },
+            done = inbox::allReadDone,
+            undo = inbox::undoAllRead
+        )
+    }
+
+    /**
+     * Makes [change] here at once and sends it to Kirora after those made before it, as the last to
+     * arrive is the one Kirora keeps (sdk-interface.md, "The order of inbox changes"). [undo] when
+     * it fails. [placed] is called as it takes its turn: a change asked for from then on comes after it.
+     * False when there is nothing to change.
+     */
+    private suspend fun <C : Any, A> changeInOrder(
+        placed: () -> Unit,
+        change: () -> C?,
+        send: suspend () -> A,
+        done: (C, A) -> Unit,
+        undo: (C) -> Unit
+    ): Boolean {
+        var made: C? = null
+        var sending = false
         try {
-            val answer = inboxCall { api, auth -> api.readAllInbox(auth) }
             withContext(dispatcher) {
-                inbox.allReadDone(allRead, answer)
+                made = change()
+                // Its turn is taken here, so turns follow the order the changes were made in. Whatever
+                // [placed] lets go on needs this thread first.
+                placed()
+                if (made != null) {
+                    inboxChanges.lock()
+                    sending = true
+                }
+            }
+            val sent = made ?: return false
+            if (changesStopped) throw KiroraError("the user signed out")
+            val answer = send()
+            withContext(dispatcher) {
+                done(sent, answer)
                 save()
             }
+            return true
         } catch (e: Exception) {
-            withContext(NonCancellable + dispatcher) {
-                inbox.undoAllRead(allRead)
-                save()
+            made?.let {
+                withContext(NonCancellable + dispatcher) {
+                    undo(it)
+                    save()
+                }
             }
             throw e
+        } finally {
+            if (sending) inboxChanges.unlock()
         }
+    }
+
+    /** Waits until the inbox changes made before this are sent, or failed: at a sign-out. */
+    suspend fun inboxChangesSent() = withContext(dispatcher) { inboxChanges.withLock { } }
+
+    /** The sign-out waits no longer: inbox changes still waiting their turn aren't sent. */
+    fun stopInboxChanges() {
+        changesStopped = true
     }
 
     /**
@@ -779,55 +825,54 @@ internal class InAppSession(
      * (the workspace doesn't allow it, or it is transactional). One Kirora no longer has was
      * deleted already, on another device say, so it stays gone.
      */
-    suspend fun deleteInboxMessage(messageId: String) {
-        val changeStamp = withContext(dispatcher) { inbox.remove(messageId) }
-        try {
-            try {
-                inboxAuthorized { api, auth -> api.deleteInboxMessage(messageId, auth) }
-            } catch (e: KiroraApiError) {
-                if (e.status != 404) throw e
-            }
-            withContext(dispatcher) {
-                inbox.deleted(messageId, changeStamp)
-                save()
-            }
-        } catch (e: Exception) {
-            withContext(NonCancellable + dispatcher) {
-                inbox.putBack(messageId, changeStamp)
-                save()
-            }
-            throw e
-        }
+    suspend fun deleteInboxMessage(messageId: String, placed: () -> Unit = {}) {
+        changeInOrder(
+            placed,
+            change = { inbox.remove(messageId) },
+            send = {
+                try {
+                    inboxAuthorized { api, auth -> api.deleteInboxMessage(messageId, auth) }
+                } catch (e: KiroraApiError) {
+                    if (e.status != 404) throw e
+                }
+            },
+            done = { stamp, _ -> inbox.deleted(messageId, stamp) },
+            undo = { stamp -> inbox.putBack(messageId, stamp) }
+        )
     }
 
     /**
      * The customer opened an inbox message, or one of its buttons (format 5.6): it's read, the
      * click is reported, and the link to open is returned, if it has one.
      */
-    suspend fun openInboxMessage(messageId: String, button: Int?): String? {
-        val entry = withContext(dispatcher) { inbox.entry(messageId) } ?: return null
-        val display = entry.delivery.getAsJsonObject("display")
-        val url = if (button == null) {
-            display.stringField("actionUrl")
-        } else {
-            ((display.get("buttons") as? JsonArray)?.takeIf { button in 0 until it.size() }?.get(button) as? JsonObject)?.stringField("url") ?: return null
-        }
-        scope.launch {
-            try {
-                markInboxRead(messageId, true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                KiroraLogger.d("Could not mark an inbox message read (${e.message})")
+    suspend fun openInboxMessage(messageId: String, button: Int?, placed: () -> Unit = {}): String? {
+        return withContext(dispatcher) {
+            val entry = inbox.entry(messageId) ?: return@withContext null
+            val display = entry.delivery.getAsJsonObject("display")
+            val url = if (button == null) {
+                display.stringField("actionUrl")
+            } else {
+                ((display.get("buttons") as? JsonArray)?.takeIf { button in 0 until it.size() }?.get(button) as? JsonObject)?.stringField("url")
+                    ?: return@withContext null
             }
+            // Begun here, so it takes its turn before any change made after this call.
+            changeScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                try {
+                    markInboxRead(messageId, true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    KiroraLogger.d("Could not mark an inbox message read (${e.message})")
+                }
+            }
+            placed()
+            if (url != null) {
+                report(inboxReport(entry, "clicked").apply {
+                    if (button != null) addProperty("componentId", if (button == 0) "primary" else "secondary")
+                })
+            }
+            url
         }
-        if (url == null) return null
-        withContext(dispatcher) {
-            report(inboxReport(entry, "clicked").apply {
-                if (button != null) addProperty("componentId", if (button == 0) "primary" else "secondary")
-            })
-        }
-        return url
     }
 
     /** An inbox message's report. It has no displayId: an inbox entry is never one display (correction 18). */

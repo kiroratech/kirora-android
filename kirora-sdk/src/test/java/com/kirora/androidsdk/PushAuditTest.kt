@@ -142,6 +142,13 @@ internal class PushAuditTest : KiroraTestBase() {
     }
 
     @Test
+    fun aLinksSchemeWithCapitalLettersOpensToo() = runBlocking {
+        start(pushOptions)
+        assertTrue(KiroraPushTrampolineActivity.openAction(context, "Tel:+15551234"))
+        assertEquals("tel:+15551234", context.startedLink())
+    }
+
+    @Test
     fun aLinkNothingOpensOpensTheAppInstead() = runBlocking {
         val taps = mutableListOf<Map<String, String>>()
         start(pushOptions).addNotificationClickListener { taps += it }

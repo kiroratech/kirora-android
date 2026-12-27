@@ -54,7 +54,8 @@ internal class MessageLinks(
     private fun openHere(uri: Uri, onInApp: () -> Unit): Boolean {
         val context = front() ?: app
         // Browsable only, as for a link from a web page: never a screen the app keeps internal.
-        val view = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+        // The scheme in small letters, as Android tells `Https` from `https`.
+        val view = Intent(Intent.ACTION_VIEW, uri.normalizeScheme()).addCategory(Intent.CATEGORY_BROWSABLE)
         if (context === app) view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val own = Intent(view).setPackage(app.packageName)
         return try {

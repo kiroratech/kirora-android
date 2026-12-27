@@ -9,7 +9,6 @@ import com.kirora.androidsdk.identity.Identity
 import com.kirora.androidsdk.identity.SignedInUser
 import com.kirora.androidsdk.inapp.ui.InAppScreens
 import com.kirora.androidsdk.model.AuthFailureReason
-import com.kirora.androidsdk.model.KiroraError
 import com.kirora.androidsdk.net.KiroraApiService
 import com.kirora.androidsdk.utils.KiroraLogger
 import com.kirora.androidsdk.utils.SdkInfo
@@ -353,18 +352,15 @@ internal class InAppManager(
         return if (changed) null else found.first
     }
 
-    private fun signedInSession(): InAppSession = session ?: throw KiroraError("nobody is signed in")
-
-    suspend fun markInboxRead(messageId: String, read: Boolean) = signedInSession().markInboxRead(messageId, read)
-
-    suspend fun markAllInboxRead() = signedInSession().markAllInboxRead()
-
-    suspend fun deleteInboxMessage(messageId: String) = signedInSession().deleteInboxMessage(messageId)
-
-    suspend fun fetchNextInboxPage() = signedInSession().fetchNextInboxPage()
-
-    /** Marks it read and reports the click; the link to open, if any. */
-    suspend fun openInboxMessage(messageId: String, button: Int?): String? = session?.openInboxMessage(messageId, button)
+    /**
+     * The session of the user signed in as this is called, or of the one signing in; never a later
+     * user's. Settled now; what it answers waits for the sign-in.
+     */
+    fun sessionForThisCall(): suspend () -> InAppSession? {
+        val now = session
+        val user = identity.appliedUserForThisCall()
+        return { user()?.let { theirs -> listOf(now, session).firstOrNull { it?.user === theirs } } }
+    }
 
     /** `destroy()`: the stream closes and nothing more is sent; what is saved stays for the next client. */
     @Synchronized

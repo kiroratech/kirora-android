@@ -723,6 +723,7 @@ public class Kirora internal constructor(
         // signed out with them, so they go as if it had landed.
         val ended = identity.end()
         val user = ended.user
+        val inAppSession = inApp?.session
         // Before anything waits: a sign-in made meanwhile must not have its state cleared by this one.
         if (user != null) signOutLocally(user) else inApp?.signedOutWithNobody()
         inAppLeftovers?.signedOut()
@@ -748,6 +749,11 @@ public class Kirora internal constructor(
                             true
                         } != null
                         if (!flushed) KiroraLogger.e("Gave up waiting for Kirora; the user's unsent events are dropped.")
+                    }
+                    if (inAppSession != null) now {
+                        // What they read or deleted in the inbox just before.
+                        withTimeoutOrNull((deadline - environment.clock()).coerceAtLeast(1L)) { inAppCalls.inboxChangesSent(inAppSession) }
+                        inAppSession.stopInboxChanges()
                     }
                 }
             }
