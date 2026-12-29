@@ -14,6 +14,13 @@ if (file("google-services.json").exists()) {
     logger.warn("app/google-services.json is missing: building the demo without Firebase push.")
 }
 
+// The demo's settings: app/config.local.json (git-ignored; copy config.example.json).
+val demoConfig: Map<*, *> = file("config.local.json").takeIf { it.exists() }
+    ?.let { groovy.json.JsonSlurper().parse(it) as Map<*, *> } ?: emptyMap<String, Any>()
+
+fun configString(name: String): String =
+    "\"" + (demoConfig[name]?.toString() ?: "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
 android {
     namespace = "io.kirora.demo"
     compileSdk = 36
@@ -24,6 +31,12 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "1.0"
+        buildConfigField("String", "API_URL", configString("apiUrl"))
+        buildConfigField("String", "CLIENT_KEY", configString("clientKey"))
+        buildConfigField("String", "USER_TOKEN", configString("userToken"))
+        buildConfigField("String", "PUSH_APP_ID", configString("pushAppId"))
+        buildConfigField("String", "KIRORA_SDK_VERSION", "\"${providers.gradleProperty("kiroraSdkVersion").get()}\"")
+        buildConfigField("boolean", "PUSH_ENABLED", "${demoConfig["pushEnabled"] == true}")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -44,6 +57,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

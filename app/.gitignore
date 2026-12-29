@@ -1,1 +1,3 @@
 /build
+# The demo's own settings (your client key and a test user token)
+/config.local.json
