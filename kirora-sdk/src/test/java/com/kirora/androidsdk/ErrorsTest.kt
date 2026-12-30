@@ -207,7 +207,7 @@ internal class ErrorsTest : KiroraTestBase() {
     fun a401WithNoFreshTokenToTryIsRefusedAndReportedAgainOnlyAfterASuccess() = runBlocking {
         val seen = java.util.Collections.synchronizedList(mutableListOf<AuthFailureReason>())
         val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, onAuthenticationFailed = { seen.add(it) }))
-        kirora.identify(jwt("user-a"))
+        kirora.identifyAndFlush(jwt("user-a"))
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(401, "UNAUTHORIZED") }
         kirora.track("E1")
         kirora.waitQueued(1)
@@ -237,7 +237,7 @@ internal class ErrorsTest : KiroraTestBase() {
     fun aUserSigningOutIsNotReported() = runBlocking {
         val seen = java.util.Collections.synchronizedList(mutableListOf<AuthFailureReason>())
         val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, onAuthenticationFailed = { seen.add(it) }))
-        kirora.identify(jwt("user-a"))
+        kirora.identifyAndFlush(jwt("user-a"))
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(401, "UNAUTHORIZED") }
         kirora.track("E")
         kirora.waitQueued(1)

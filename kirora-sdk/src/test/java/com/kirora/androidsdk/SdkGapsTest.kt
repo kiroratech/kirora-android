@@ -166,7 +166,7 @@ internal class SdkGapsTest : KiroraTestBase() {
         val oldToken = jwt("user-a", nonce = "old")
         val newToken = jwt("user-a", nonce = "new")
         val kirora = start()
-        kirora.identify(oldToken)
+        kirora.identifyAndFlush(oldToken)
         val gate = CompletableDeferred<Unit>()
         fake.batchResponder = { request, authorization ->
             if (authorization == "Bearer $oldToken") {

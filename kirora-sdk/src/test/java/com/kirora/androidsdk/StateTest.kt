@@ -46,7 +46,7 @@ internal class StateTest : KiroraTestBase() {
     fun itReflectsTheSignedInUserAndTheQueue() = runBlocking {
         GlobalPreferences(context).setPushToken("fcm-1")
         val kirora = start(pushOptions)
-        kirora.identify(jwt("user-a"))
+        kirora.identifyAndFlush(jwt("user-a"))
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(503) }
         kirora.track("Waiting")
         kirora.waitQueued(1)

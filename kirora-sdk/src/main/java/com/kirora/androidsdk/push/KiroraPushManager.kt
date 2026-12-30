@@ -85,6 +85,16 @@ internal class KiroraPushManager(
     @Volatile
     private var failedFor: SignedInUser? = null
 
+    /** A registration sent to Kirora; without an answer, Kirora may or may not hold it. */
+    private class SentRegistration(val installationId: String) {
+        @Volatile
+        var isAnswered = false
+    }
+
+    /** The registration waiting for Kirora's answer, if any. */
+    @Volatile
+    private var registrationUnderWay: SentRegistration? = null
+
     @Volatile
     private var destroyed = false
 
@@ -97,7 +107,10 @@ internal class KiroraPushManager(
         /** Dropped for [secret] once Kirora refuses it (it expired while retrying, say). */
         @Volatile var token: String?,
         val installationId: String,
-        /** The last successful registration's, so a late retry can't undo a newer registration. */
+        /**
+         * The last successful registration's, so a late retry can't undo a newer registration. Null
+         * when Kirora never answered it: then dropped as soon as a new registration starts.
+         */
         val lastSeenAt: String?,
         val secret: String,
         val giveUpAt: Long
@@ -210,9 +223,27 @@ internal class KiroraPushManager(
             KiroraLogger.e("Kirora's Android push app expects a ${app.targetKind}; this SDK registers through Firebase. Not registering.")
             return
         }
-        // Signed out or turned off meanwhile.
-        if (identity.user !== user || preferences.isPushDisabled()) return
         val installationId = preferences.getDeviceId()
+        val sent = SentRegistration(installationId)
+        // Before the check below: a sign-out from here on sees either no registration or this one.
+        registrationUnderWay = sent
+        try {
+            // Signed out or turned off meanwhile.
+            if (identity.user !== user || preferences.isPushDisabled()) return
+            sendRegistration(user, sent, app, pushAppId, token, details)
+        } finally {
+            registrationUnderWay = null
+        }
+    }
+
+    private suspend fun sendRegistration(
+        user: SignedInUser, sent: SentRegistration, app: PushApp, pushAppId: String, token: String, details: RegistrationDetails
+    ) {
+        // They name no registration, so they would undo this one.
+        cleanups.filter { it.lastSeenAt == null }.forEach {
+            it.job?.cancel()
+            finish(it)
+        }
         val request = DeviceRegistrationRequest(
             pushAppId = pushAppId,
             permission = GRANTED,
@@ -224,7 +255,8 @@ internal class KiroraPushManager(
             locale = details.locale,
             timezone = details.timezone
         )
-        val response = authorized(user) { apiService.registerDevice(installationId, request, it) }
+        val response = authorized(user) { apiService.registerDevice(sent.installationId, request, it) }
+        sent.isAnswered = response.code() < 500
         if (!response.isSuccessful) throw response.toApiError()
         user.accepted()
         // Saved even if the user changed meanwhile: it records who Kirora now has.
@@ -234,7 +266,7 @@ internal class KiroraPushManager(
                 pushAppId = pushAppId,
                 target = token,
                 permission = GRANTED,
-                details = detailsKey,
+                details = details.key(),
                 at = clock(),
                 lastSeenAt = response.body()?.data?.lastSeenAt
             )
@@ -435,11 +467,24 @@ internal class KiroraPushManager(
 
     private suspend fun detachCaptured(deadline: Long?, capture: () -> Cleanup?) {
         if (!pushEnabled) return
+        // Saved before waiting for it: if the process ends first, the next start detaches what it left.
+        val sentRegistration = registrationUnderWay
+        val unansweredCleanup = sentRegistration?.let { Cleanup(null, it.installationId, null, preferences.getDeviceSecret(), clock() + CLEANUP_GIVE_UP_MS) }
+        unansweredCleanup?.let { preferences.updatePendingDetach(it.persisted, add = true) }
         // Not cancelled with the caller: behind a registration still under way (a token refresh,
         // say), it must still detach what that registration leaves, whenever it finishes.
         val work = scope.launch {
             operations.withLock {
-                val cleanup = capture() ?: return@withLock
+                val cleanup = if (unansweredCleanup != null && !sentRegistration.isAnswered) {
+                    // Naming the registration before it would leave this one, if Kirora has it.
+                    cleanups.add(unansweredCleanup)
+                    preferences.setPushRegistration(null)
+                    unansweredCleanup
+                } else {
+                    val captured = capture()
+                    unansweredCleanup?.let { preferences.updatePendingDetach(it.persisted, add = false) }
+                    captured ?: return@withLock
+                }
                 val remaining = deadline?.let { it - clock() }
                 if (remaining == null || remaining <= 0) {
                     // Nobody is waiting any more: a background attempt, retried as usual.

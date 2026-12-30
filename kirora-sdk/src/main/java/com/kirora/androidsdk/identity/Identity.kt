@@ -3,6 +3,7 @@ package com.kirora.androidsdk.identity
 import com.kirora.androidsdk.model.AuthFailureReason
 import com.kirora.androidsdk.model.UserTokenError
 import com.kirora.androidsdk.utils.JwtClaims
+import com.kirora.androidsdk.utils.KiroraLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
@@ -54,6 +55,10 @@ internal class SignedInUser(
     /** The token Kirora last refused, whether or not fetchUserToken can replace it (set by [Identity] only). */
     @Volatile
     var lastRefused: String? = null
+
+    /** Signed in, with the events waiting from before still to become theirs. */
+    @Volatile
+    var isAwaitingAdoption: Boolean = true
 
     /** Paused: Kirora refused the current token and nothing can replace it but identify(). */
     val waitingForToken: Boolean
@@ -154,6 +159,16 @@ internal class Identity(
     @Volatile
     private var signingIn: CompletableDeferred<Unit>? = null
 
+    /** The [calls] number of the latest sign-in, still under way or not. */
+    private var latestSignIn = 0
+
+    /** The latest sign-in is asking `fetchUserToken` who it's for: it may be someone else than [user]. */
+    private var isAwaitingToken = false
+
+    /** Who an event tracked now belongs to; null, for whoever signs in next, while a sign-in waits for its token. */
+    val eventOwner: String?
+        @Synchronized get() = user?.subject.takeUnless { isAwaitingToken }
+
     /** The latest sign-in until its user is the one in-app works for, or it ends; and that user, once known. */
     private class Applying(val done: CompletableDeferred<Unit> = CompletableDeferred(), @Volatile var user: SignedInUser? = null)
     @Volatile
@@ -164,17 +179,25 @@ internal class Identity(
 
     /**
      * Signs in with [token], or one from `fetchUserToken`, then runs [onSignedIn] with the user.
-     * Does nothing if a later sign-in or sign-out decided who is signed in meanwhile. The same
+     * Does nothing if a later sign-in or sign-out decided who is signed in meanwhile, and doesn't
+     * throw once a later sign-in replaced it. The same
      * `sub` signing in again keeps its [SignedInUser], with the new token.
      */
-    suspend fun signIn(token: String?, onSignedIn: suspend (previous: SignedInUser?, user: SignedInUser) -> Unit) {
+    suspend fun signIn(
+        token: String?,
+        /** The latest sign-in now waits for `fetchUserToken`, with this user signed in until it answers. Must return at once. */
+        onAwaitingToken: (current: SignedInUser) -> Unit = {},
+        onSignedIn: suspend (previous: SignedInUser?, user: SignedInUser) -> Unit
+    ) {
         val done = CompletableDeferred<Unit>()
         val mine = Applying()
         // Together, so an older call can never leave its own as the latest sign-in.
         val call = synchronized(this) {
             signingIn = done
             applying = mine
-            calls.incrementAndGet()
+            isAwaitingToken = token == null
+            if (token == null) user?.let(onAwaitingToken)
+            calls.incrementAndGet().also { latestSignIn = it }
         }
         try {
             val userToken = token ?: fetchToken()
@@ -187,15 +210,29 @@ internal class Identity(
                 } else {
                     SignedInUser(userToken, subject, clock())
                 }
+                signedIn.isAwaitingAdoption = true
                 user = signedIn
+                isAwaitingToken = false
                 mine.user = signedIn
                 previous to signedIn
             }
             onSignedIn(previous, signedIn)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A later sign-in took its place, and answers for who is signed in.
+            if (synchronized(this) { call == latestSignIn }) throw e
+            KiroraLogger.d("An earlier identify() failed after a later one replaced it (${e.message})")
         } finally {
             done.complete(Unit)
             mine.done.complete(Unit)
-            synchronized(this) { if (signingIn === done) signingIn = null }
+            synchronized(this) {
+                if (signingIn === done) {
+                    signingIn = null
+                    // Failed: whoever was signed in still is, and what they track from now on is theirs.
+                    isAwaitingToken = false
+                }
+            }
         }
     }
 
@@ -211,6 +248,7 @@ internal class Identity(
         abandoned?.complete(Unit)
         applying?.done?.complete(Unit)
         signingIn = null
+        isAwaitingToken = false
         val outgoing = user
         user = null
         return Ended(outgoing, abandonedSignIn = abandoned != null)
@@ -223,6 +261,8 @@ internal class Identity(
     @Synchronized
     fun restore(signedIn: SignedInUser) {
         calls.incrementAndGet()
+        isAwaitingToken = false
+        signedIn.isAwaitingAdoption = true
         user = signedIn
     }
 

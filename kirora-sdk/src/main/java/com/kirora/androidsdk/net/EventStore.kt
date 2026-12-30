@@ -130,6 +130,16 @@ internal class EventStore(
         return stored + removeFromMemory { it.owner == null && (!onlySignedInVisits || it.visitOwner != null) }
     }
 
+    /** Drops what a sign-out saved as [owner]: a user's events, or those waiting from before sign-in ([PurgeTarget]). */
+    suspend fun clearForSignOut(owner: String): Int = when (owner) {
+        PurgeTarget.UNOWNED -> clearUnowned(onlySignedInVisits = false)
+        PurgeTarget.UNOWNED_ON_SIGNED_IN_VISITS -> clearUnowned(onlySignedInVisits = true)
+        else -> clearOwnedBy(owner)
+    }
+
+    /** Whether the database opened: without it, nothing stored earlier can be dropped, nor recorded as owed. */
+    val isOnDisk: Boolean get() = dao != null
+
     suspend fun clearUnnamedExcept(current: String): Int {
         val stored = room(0) { it.deleteUnnamedExcept(current) }
         return stored + removeFromMemory { val owner = it.owner; owner != null && owner != current && owner.startsWith(SignedInUser.UNNAMED_SUBJECT) }

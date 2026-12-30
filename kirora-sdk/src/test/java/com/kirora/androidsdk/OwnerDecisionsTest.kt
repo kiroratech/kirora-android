@@ -48,7 +48,7 @@ internal class OwnerDecisionsTest : KiroraTestBase() {
     @Test
     fun aTokenRefusedForEventsAlsoHoldsAppOpens() = runBlocking {
         val kirora = start(push)
-        kirora.identify(token)
+        kirora.identifyAndFlush(token)
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(401, "UNAUTHORIZED") }
         kirora.track("E")
         kirora.waitQueued(1)

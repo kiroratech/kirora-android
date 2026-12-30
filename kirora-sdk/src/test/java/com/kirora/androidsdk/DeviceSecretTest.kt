@@ -73,6 +73,56 @@ internal class DeviceSecretTest : KiroraTestBase() {
         assertEquals(2, fake.deviceDeletions.size)
     }
 
+    /** The process ends with the user signed out and their registration still waiting for its answer. */
+    private suspend fun endedDuringARegistration() {
+        val first = start(push)
+        fake.deviceResponder = { kotlinx.coroutines.awaitCancellation() }
+        first.identifyAsync(token)
+        waitUntil(message = "the registration sent") { fake.deviceRegistrations.size == 1 }
+        first.logoutAsync()
+        first.destroy()
+        assertEquals(0, fake.deviceDeletions.size)
+        fake.deviceResponder = null
+    }
+
+    @Test
+    fun aRegistrationUnansweredAtTheSignOutIsDetachedAtTheNextStart() = runBlocking {
+        endedDuringARegistration()
+        val restarted = start(push, clearQueue = false)
+        waitUntil(message = "the detachment") { fake.deviceDeletions.size == 1 }
+        assertEquals(restarted.deviceId to "Device $secret", fake.deviceDeletions.single())
+        assertEquals(listOf(null), fake.deletionLastSeenAt.toList())
+    }
+
+    @Test
+    fun aDetachmentThatNamesNoRegistrationEndsOnceANewOneStarts() = runBlocking {
+        endedDuringARegistration()
+        fake.deleteResponder = unavailable
+        val restarted = start(push, clearQueue = false)
+        waitUntil(message = "the first attempt") { fake.deviceDeletions.size == 1 }
+        assertEquals(1, restarted.pushManager!!.pendingCleanups)
+        restarted.identify(token)
+        waitUntil(message = "registered again") { fake.deviceRegistrations.size == 2 }
+        waitUntil(message = "dropped") { restarted.pushManager!!.pendingCleanups == 0 }
+    }
+
+    @Test
+    fun aRegistrationThatNeverGotAnAnswerIsDetachedBySignOutToo() = runBlocking {
+        val kirora = start(push)
+        val lost = kotlinx.coroutines.CompletableDeferred<Unit>()
+        fake.deviceResponder = {
+            lost.await()
+            throw java.io.IOException("connection lost")
+        }
+        kirora.identifyAsync(token)
+        waitUntil(message = "the registration sent") { fake.deviceRegistrations.size == 1 }
+        kirora.logoutAsync()
+        lost.complete(Unit)
+        waitUntil(message = "the detachment") { fake.deviceDeletions.size == 1 }
+        assertEquals("Device $secret", fake.deviceDeletions.single().second)
+        waitUntil(message = "done") { kirora.pushManager!!.pendingCleanups == 0 }
+    }
+
     @Test
     fun aRefusalThatIsNotKirorasIsRetried() = runBlocking {
         val first = start(push)

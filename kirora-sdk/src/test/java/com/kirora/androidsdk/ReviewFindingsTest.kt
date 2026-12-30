@@ -96,7 +96,7 @@ internal class ReviewFindingsTest : KiroraTestBase() {
             if (event.name == "First") gate.await()
             event
         }))
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         Locale.setDefault(Locale.forLanguageTag("en-GB"))
         kirora.track("First") // holds the queue in beforeSend
         kirora.track("Second")
@@ -115,7 +115,7 @@ internal class ReviewFindingsTest : KiroraTestBase() {
     fun eventsTrackedWhileLogoutRunsWaitForTheNextUser() = runBlocking {
         GlobalPreferences(context).setPushToken("fcm-1")
         val kirora = start(withPush)
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         val release = CompletableDeferred<Unit>()
         fake.deleteResponder = {
             release.await()
@@ -364,7 +364,7 @@ internal class ReviewFindingsTest : KiroraTestBase() {
     @Test
     fun retryAfterOnASuccessfulAnswerHoldsBackTheEventsItLeftUnsettled() = runBlocking {
         val kirora = start()
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         fake.batchResponder = { request, _ ->
             FakeKiroraApiService.accepted(request, refuse = request.events.associate { it.name to "RATE_LIMITED" }, retryAfterSeconds = 7200)
         }
@@ -386,7 +386,7 @@ internal class ReviewFindingsTest : KiroraTestBase() {
     @Test
     fun malformedResultsAcknowledgeNothing() = runBlocking {
         val kirora = start()
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         fake.batchResponder = { request, _ ->
             val results = JsonArray()
             request.events.forEachIndexed { i, e ->
@@ -425,7 +425,7 @@ internal class ReviewFindingsTest : KiroraTestBase() {
     @Test
     fun aLongRetryAfterHoldsEventsBackPastAnHour() = runBlocking {
         val kirora = start()
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(429, "RATE_LIMITED", retryAfterSeconds = 7200) }
         kirora.track("Held")
         kirora.waitQueued(1)

@@ -40,6 +40,17 @@ need to do anything to upgrade.
   stopped trying to remove the user's push registration, so the device could still get their
   notifications. It now tries again for up to 24 hours, until Kirora itself answers.
   **Action:** none.
+- **Signing out as the app closes.** If the app closed before `logout()` had finished, events the
+  user had left unsent could go to the next person to sign in. The next start now removes them.
+  **Action:** none.
+- **Signing out while the device registers for push.** If the app closed before Kirora answered,
+  the device could go on getting the signed-out user's notifications. The next start now removes
+  the registration. **Action:** none.
+- **An event tracked while someone signs in or out.** One tracked on another thread at that moment
+  could go to the wrong user. Each event now goes to whoever was signed in when it was recorded.
+  **Action:** none.
+- **An `identify()` replaced by a later one** no longer throws if its token can't be fetched. The
+  later one answers for who is signed in. **Action:** none.
 - **Events tracked just before `logout()`.** An event tracked right before a sign-out could be
   dropped instead of sent. The sign-out now waits for it, within its 5-second limit.
   **Action:** none.
@@ -52,6 +63,10 @@ need to do anything to upgrade.
 - **`setPushConsent()` just before a change of user.** If the user signed out and someone else signed
   in before the call finished, the choice could be recorded for the new user. It's now always recorded
   for the user it was made for, or the call fails.
+  **Action:** none.
+- **Events tracked while `identify()` waits for `fetchUserToken`.** With someone already signed in, they
+  were recorded as that person's, even when the token was for someone else. They now belong to
+  whoever the token signs in. If the token can't be fetched, they wait for the next sign-in.
   **Action:** none.
 - **Push links with capital letters in the scheme**, such as `Https://example.com`. Tapping the
   notification opened the app instead of the link. The link now opens.

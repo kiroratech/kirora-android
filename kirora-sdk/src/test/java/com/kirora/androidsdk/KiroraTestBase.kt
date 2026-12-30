@@ -68,11 +68,21 @@ internal abstract class KiroraTestBase {
 
     /** A client with user-a signed in. */
     protected suspend fun signedIn(options: KiroraOptions = KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false)): Kirora =
-        start(options).also { it.identify(jwt("user-a")) }
+        start(options).also { it.identifyAndFlush(jwt("user-a")) }
+
+    /** Signs in and waits for the upload that starts, so what is tracked next stays queued until the test sends it. */
+    protected suspend fun Kirora.identifyAndFlush(token: String) {
+        identify(token)
+        signInFlush?.join()
+    }
 
     protected suspend fun Kirora.queued(): Int = databaseForTesting!!.eventDao().getCount()
 
-    protected suspend fun Kirora.waitQueued(n: Int) = waitUntil(message = "$n queued events") { queued() == n }
+    protected suspend fun Kirora.waitQueued(n: Int) = try {
+        waitUntil(message = "$n queued events") { queued() == n }
+    } catch (e: AssertionError) {
+        throw AssertionError("${e.message}: ${queued()} queued, sent ${fake.sentEventNames}", e)
+    }
 
     /** Names of the events waiting from before sign-in. */
     protected suspend fun Kirora.waiting(): List<String> = databaseForTesting!!.eventDao().unowned().map { it.name }

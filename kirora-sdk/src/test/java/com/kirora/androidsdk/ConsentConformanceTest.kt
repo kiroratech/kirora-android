@@ -63,7 +63,7 @@ internal class ConsentConformanceTest : KiroraTestBase() {
     @Test
     fun withdrawalCancelsARetryAlreadyScheduled() = runBlocking {
         val kirora = start()
-        kirora.identify(token)
+        kirora.identifyAndFlush(token)
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(503) }
         kirora.track("Retried")
         kirora.waitQueued(1)

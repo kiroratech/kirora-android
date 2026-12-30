@@ -2,6 +2,15 @@ package com.kirora.androidsdk
 
 import com.kirora.androidsdk.model.KiroraOptions
 import com.kirora.androidsdk.net.FakeKiroraApiService
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -77,6 +86,101 @@ internal class LogoutDropsUnboundTest : KiroraTestBase() {
             kirora.waitWaiting("Before sign-in")
             kirora.logout()
             assertEquals("adopted and signed out with it, not left for the next user", emptyList<String>(), kirora.waiting())
+        }
+    }
+
+    @Test
+    fun aSignOutTheProcessDidNotFinishIsFinishedAtTheNextStart() = runBlocking {
+        val token = CompletableDeferred<String>()
+        val options = KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, fetchUserToken = { token.await() })
+        val first = start(options)
+        first.identify(jwt("user-a"))
+        fake.batchResponder = { _, _ -> throw java.io.IOException("offline") }
+        first.track("A's")
+        first.waitQueued(1)
+        val identifying = launch { runCatching { first.identify() } }
+        waitUntil(message = "sign-in under way") { first.identity.signInUnderWay }
+        first.track("While waiting")
+        first.waitWaiting("While waiting")
+        // The queue never gets to the drop: cut off, as when the process ends.
+        val release = CountDownLatch(1)
+        Kirora.holdQueueForTesting(release)
+        val signingOut = launch { first.logout() }
+        waitUntil(message = "signed out") { !first.isIdentified }
+        signingOut.cancel()
+        first.destroy()
+        release.countDown()
+        signingOut.join()
+        identifying.cancelAndJoin()
+
+        val second = start(options, clearQueue = false)
+        second.track("After")
+        second.waitWaiting("After")
+        assertEquals(listOf("After"), second.waiting())
+        assertEquals("the signed-out user's own go too", 1, second.queued())
+        second.identify(jwt("user-b"))
+        assertEquals(listOf("After"), second.databaseForTesting!!.eventDao().oldestFor("user-b", 10).map { it.name })
+    }
+
+    /**
+     * Another thread is part way through tracking "Signed Up", with its place in the queue taken, while
+     * [during] runs; `finish` lets it go on.
+     */
+    private fun whileAnEventIsCaptured(prepare: suspend (Kirora) -> Unit = {}, during: suspend CoroutineScope.(Kirora, finish: () -> Unit) -> Unit) = runBlocking {
+        val stopped = CountDownLatch(1)
+        val goOn = CountDownLatch(1)
+        val tracking = AtomicReference<Thread?>()
+        val clock = {
+            // As its visit is read: its place in the queue is taken by then.
+            if (Thread.currentThread() === tracking.get() && Throwable().stackTrace.any { "SessionManager" in it.className }) {
+                stopped.countDown()
+                goOn.await()
+            }
+            System.currentTimeMillis()
+        }
+        val kirora = Kirora(context, sessions, KiroraEnvironment(pushBridge = bridge, apiService = fake, clock = clock))
+        kirora.awaitReady()
+        fake.batchResponder = { _, _ -> throw java.io.IOException("offline") }
+        prepare(kirora)
+        val thread = Thread { kirora.track("Signed Up") }
+        tracking.set(thread)
+        thread.start()
+        assertTrue("stopped part way", stopped.await(5, TimeUnit.SECONDS))
+        during(kirora) {
+            goOn.countDown()
+            thread.join()
+        }
+    }
+
+    private suspend fun Kirora.eventsOf(user: String) =
+        databaseForTesting!!.eventDao().oldestFor(user, 10).map { it.name }.filter { it != "Session Started" }
+
+    @Test
+    fun anEventStillBeingCapturedAsTheSignInEndsBelongsToThatUser() = whileAnEventIsCaptured { kirora, finish ->
+        val identifying = launch(Dispatchers.Default) { kirora.identify(jwt("user-a")) }
+        waitUntil(message = "signed in") { kirora.isIdentified }
+        delay(200)
+        finish()
+        identifying.join()
+        assertEquals(listOf("Signed Up"), kirora.eventsOf("user-a"))
+    }
+
+    @Test
+    fun anEventStillBeingCapturedAsTheUserSignsOutGoesAndLaterOnesStay() {
+        whileAnEventIsCaptured({ kirora -> kirora.identify(jwt("user-a")) }) { kirora, finish ->
+            val signingOut = launch(Dispatchers.Default) { kirora.logout() }
+            waitUntil(message = "signed out") { !kirora.isIdentified }
+            delay(200)
+            val identifying = launch(Dispatchers.Default) { kirora.identify(jwt("user-b")) }
+            waitUntil(message = "signed in") { kirora.isIdentified }
+            finish()
+            identifying.join()
+            signingOut.join()
+            kirora.track("After")
+            waitUntil(message = "the later event") { "After" in kirora.eventsOf("user-b") }
+            assertEquals(listOf("After"), kirora.eventsOf("user-b"))
+            waitUntil(message = "dropped") { kirora.eventsOf("user-a").isEmpty() }
+            assertEquals(emptyList<String>(), kirora.waiting())
         }
     }
 }

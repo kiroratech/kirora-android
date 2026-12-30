@@ -84,7 +84,7 @@ internal class AuditRoundTwoTest : KiroraTestBase() {
     @Test
     fun aTokenRefusedForPushHoldsTheManualFlushToo() = runBlocking {
         val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, push = KiroraPushOptions()))
-        kirora.identify(jwt("user-a"))
+        kirora.identifyAndFlush(jwt("user-a"))
         kirora.track("E")
         kirora.waitQueued(1)
         // Kirora refuses the token on a push call (no fetchUserToken): every request as them waits.
