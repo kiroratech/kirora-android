@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -46,6 +47,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size as GeometrySize
@@ -61,6 +63,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
@@ -70,7 +73,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.kirora.androidsdk.inapp.Component
+import androidx.compose.ui.unit.toSize
 import com.kirora.androidsdk.inapp.MessageDisplay
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -126,7 +129,8 @@ internal fun Modifier.onceLoaded(display: MessageDisplay): Modifier {
 
 /**
  * A modal or fullscreen message in its own window (format 5.3): a modal over the cover, at most
- * [Display.maxWidth] wide and 85% of the safe area high; a fullscreen one filling the safe area.
+ * [Display.maxWidth] wide and 85% of the safe area high; a fullscreen one filling the screen, its
+ * content in the safe area.
  */
 @Composable
 internal fun ModalContent(display: MessageDisplay, shown: MutableTransitionState<Boolean>) {
@@ -139,8 +143,20 @@ internal fun ModalContent(display: MessageDisplay, shown: MutableTransitionState
     val fromTop = settings.position == "top"
     val animation = display.message.animation
     val dark = isDark()
-    val cover = if (filling) Palette(display.message.theme, dark).background else Color(settings.overlay)
-    BarIconsOver(cover)
+    val root = display.step.root
+    val windowSize = LocalWindowInfo.current.containerSize
+    val bars = WindowInsets.navigationBars
+    // On a phone on its side, the navigation bar may be at the left or right.
+    val navigationBarPoint = when {
+        bars.getRight(density, LayoutDirection.Ltr) > 0 -> Offset(windowSize.width.toFloat(), windowSize.height / 2f)
+        bars.getLeft(density, LayoutDirection.Ltr) > 0 -> Offset(0f, windowSize.height / 2f)
+        else -> Offset(windowSize.width / 2f, windowSize.height.toFloat())
+    }
+    // A fullscreen message fills the window: its own colour is behind each bar.
+    val palette = remember(display, dark) { Palette(display.message.theme, dark) }
+    fun colorBehindBarAt(point: Offset) = cardColorAt(root, palette, windowSize.toSize(), point)
+    val cover = if (filling) colorBehindBarAt(Offset(windowSize.width / 2f, 0f)) else Color(settings.overlay)
+    BarIconsOver(cover, if (filling) colorBehindBarAt(navigationBarPoint) else cover)
     Box(Modifier.fillMaxSize().semantics { paneTitle = display.words.messageWindow }.onceLoaded(display)) {
         AnimatedVisibility(shown, enter = fadeIn(tween(TRANSITION_MS)), exit = fadeOut(tween(TRANSITION_MS))) {
             Box(
@@ -155,7 +171,8 @@ internal fun ModalContent(display: MessageDisplay, shown: MutableTransitionState
         BoxWithConstraints(
             Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                // A fullscreen message keeps its content to the safe area itself.
+                .then(if (filling) Modifier else Modifier.windowInsetsPadding(WindowInsets.safeDrawing)),
             contentAlignment = when {
                 filling -> Alignment.TopCenter
                 settings.position == "top" -> Alignment.TopCenter
@@ -291,9 +308,9 @@ internal fun TooltipContent(
     val spotlight = settings.spotlight
     val dark = isDark()
     val root = step.root
-    val arrowColor = Palette(display.message.theme, dark).let { palette ->
-        palette.color((root as? Component.Container)?.backgroundColor ?: (root as? Component.Stack)?.backgroundColor) ?: palette.background
-    }
+    val palette = remember(display, dark) { Palette(display.message.theme, dark) }
+    // The card's own where the arrow meets it, set as it's placed.
+    var arrowColor by remember { mutableStateOf(Color.Transparent) }
     Box(
         Modifier
             .onceLoaded(display)
@@ -339,9 +356,9 @@ internal fun TooltipContent(
                     )
                 }
                 // A square turned on its corner, half of it showing as an arrow at the element, in
-                // the tooltip's own colour (as the web draws it).
+                // the tooltip's own colour.
                 AnimatedVisibility(shown, Modifier.layoutId("arrow"), enter = fadeIn(tween(TRANSITION_MS)), exit = fadeOut(tween(TRANSITION_MS))) {
-                    Box(Modifier.size(ARROW).graphicsLayer { rotationZ = 45f }.background(arrowColor))
+                    Box(Modifier.size(ARROW).graphicsLayer { rotationZ = 45f }.drawBehind { drawRect(arrowColor) })
                 }
             }
         ) { measurables, constraints ->
@@ -383,8 +400,9 @@ internal fun TooltipContent(
                     // Its centre on the tooltip's edge facing the element, level with the element's
                     // middle, kept clear of the tooltip's corners.
                     val half = arrow.width / 2
-                    val inset = half + (display.message.theme.borderRadius.dp.roundToPx())
-                    val along = { from: Int, length: Int, target: Int -> target.coerceIn(from + inset, (from + length - inset).coerceAtLeast(from + inset)) }
+                    // At most half the shorter side, as corners are drawn.
+                    val corner = minOf((boxRadius(root) ?: display.message.theme.borderRadius).dp.roundToPx(), minOf(tooltip.width, tooltip.height) / 2)
+                    val along = { from: Int, length: Int, target: Int -> arrowCenter(from, length, target, clearance = half + corner) }
                     val physical = when (chosen) {
                         "start" -> if (left) "left" else "right"
                         "end" -> if (left) "right" else "left"
@@ -396,6 +414,7 @@ internal fun TooltipContent(
                         "left" -> placedX + tooltip.width to along(placedY, tooltip.height, lit.centerY())
                         else -> placedX to along(placedY, tooltip.height, lit.centerY())
                     }
+                    arrowColor = cardColorAt(root, palette, GeometrySize(tooltip.width.toFloat(), tooltip.height.toFloat()), Offset((cx - placedX).toFloat(), (cy - placedY).toFloat()))
                     arrow.place(cx - half, cy - half)
                 }
                 tooltip.place(placedX, placedY)
@@ -403,6 +422,13 @@ internal fun TooltipContent(
         }
     }
 }
+
+/**
+ * Where along a tooltip's side, [length] long from [from], its arrow's centre goes: level with
+ * [target], but [clearance] from both ends, or in the middle of a side too short for that.
+ */
+internal fun arrowCenter(from: Int, length: Int, target: Int, clearance: Int): Int =
+    if (length < clearance * 2) from + length / 2 else target.coerceIn(from + clearance, from + length - clearance)
 
 /**
  * The side a tooltip goes on (correction 19): the one asked for if the tooltip and [space] (its gap

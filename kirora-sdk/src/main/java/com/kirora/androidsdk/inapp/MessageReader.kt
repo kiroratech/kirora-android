@@ -233,11 +233,13 @@ internal class MessageReader private constructor(private val allowed: Allowed) {
         val json = jsonObject(value)
         // A later format's: only the look, so the background colour is drawn alone.
         if (string(json.get("type")) != "linear") return null
+        // A stop placed before the previous one counts as at the same place, as in CSS.
+        var previousPosition = 0
         return Gradient(
             angle = int(json.get("angle"), 0, 359),
             stops = array(json.get("stops"), 2, 5).map {
                 val stop = jsonObject(it)
-                (colorValue(stop.get("color")) ?: invalid()) to int(stop.get("at"), 0, 100)
+                (colorValue(stop.get("color")) ?: invalid()) to int(stop.get("at"), 0, 100).coerceAtLeast(previousPosition).also { position -> previousPosition = position }
             }
         )
     }

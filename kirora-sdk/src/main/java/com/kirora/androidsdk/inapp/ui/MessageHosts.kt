@@ -227,20 +227,23 @@ internal class OverlayHost(
     }
 }
 
-/** Told the colour the SDK's window puts behind the system bars. */
-private val LocalBehindBars = staticCompositionLocalOf<(ComposeColor) -> Unit> { {} }
+/** Told the colours the SDK's window puts behind the status bar and the navigation bar. */
+private val LocalBehindBars = staticCompositionLocalOf<(ComposeColor, ComposeColor) -> Unit> { { _, _ -> } }
 
-/** Makes the system bars' icons dark or light, to show on [color] over the app's screen. */
+/**
+ * Makes the system bars' icons dark or light, to show over the app's screen on [statusBar], and on
+ * [navigationBar] where that's another colour.
+ */
 @Composable
-internal fun BarIconsOver(color: ComposeColor) {
+internal fun BarIconsOver(statusBar: ComposeColor, navigationBar: ComposeColor = statusBar) {
     val tell = LocalBehindBars.current
-    // Read so that it's told again when it changes: the app's own screen, seen through [color], may have too.
+    // Read so that it's told again when it changes: the app's own screen, seen through them, may have too.
     val scheme = activeColorScheme.value
-    SideEffect { tell(color) }
-    LaunchedEffect(tell, color, scheme) {
+    SideEffect { tell(statusBar, navigationBar) }
+    LaunchedEffect(tell, statusBar, navigationBar, scheme) {
         // An app drawn with Compose sets its own bars a frame after its switch.
         repeat(2) { withFrameNanos { } }
-        tell(color)
+        tell(statusBar, navigationBar)
     }
 }
 
@@ -250,13 +253,13 @@ internal fun BarIconsOver(color: ComposeColor) {
  */
 internal fun inAppWindow(activity: Activity, what: String, back: () -> Unit, failed: () -> Unit, content: @Composable () -> Unit): ComponentDialog {
     val dialog = ComponentDialog(activity, R.style.Kirora_InAppWindow)
-    val behindBars: (ComposeColor) -> Unit = { color ->
+    val behindBars: (ComposeColor, ComposeColor) -> Unit = { statusBar, navigationBar ->
         // A light screen has dark icons.
         val app = if (activity.window.bars().isAppearanceLightStatusBars) ComposeColor.White else ComposeColor.Black
-        val light = color.compositeOver(app).luminance() > 0.5f
+        fun isLight(color: ComposeColor) = color.compositeOver(app).luminance() > 0.5f
         dialog.window?.bars()?.apply {
-            isAppearanceLightStatusBars = light
-            isAppearanceLightNavigationBars = light
+            isAppearanceLightStatusBars = isLight(statusBar)
+            isAppearanceLightNavigationBars = isLight(navigationBar)
         }
     }
     val view = GuardedComposeView(dialog.context, what, { failed() }, lifecycle = (activity as? LifecycleOwner)?.lifecycle) {

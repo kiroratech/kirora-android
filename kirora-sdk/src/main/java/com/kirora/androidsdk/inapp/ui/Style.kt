@@ -51,6 +51,7 @@ import com.kirora.androidsdk.inapp.Theme
 import com.kirora.androidsdk.model.KiroraColorScheme
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -257,16 +258,9 @@ private fun Modifier.dashedBorder(color: Color, width: Dp, radius: Dp): Modifier
 }
 
 /** A linear gradient at CSS's angle: 0 towards the top, 90 towards the right, never mirrored. */
-private fun gradientBrush(gradient: Gradient, palette: Palette): Brush = object : ShaderBrush() {
+internal fun gradientBrush(gradient: Gradient, palette: Palette): Brush = object : ShaderBrush() {
     override fun createShader(size: GeometrySize): Shader {
-        val radians = Math.toRadians(gradient.angle.toDouble())
-        val dx = sin(radians).toFloat()
-        val dy = -cos(radians).toFloat()
-        // CSS's gradient line: long enough that the corners get the first and last colours.
-        val half = (Math.abs(size.width * dx) + Math.abs(size.height * dy)) / 2
-        val center = Offset(size.width / 2, size.height / 2)
-        val from = center - Offset(dx * half, dy * half)
-        val to = center + Offset(dx * half, dy * half)
+        val (from, to) = gradientLine(gradient.angle, size)
         return LinearGradientShader(
             from = from,
             to = to,
@@ -274,6 +268,35 @@ private fun gradientBrush(gradient: Gradient, palette: Palette): Brush = object 
             colorStops = gradient.stops.map { it.second / 100f }
         )
     }
+}
+
+/** Where CSS's gradient line starts and ends: long enough that the corners get the first and last colours. */
+private fun gradientLine(angle: Int, size: GeometrySize): Pair<Offset, Offset> {
+    val radians = Math.toRadians(angle.toDouble())
+    val dx = sin(radians).toFloat()
+    val dy = -cos(radians).toFloat()
+    val half = (abs(size.width * dx) + abs(size.height * dy)) / 2
+    val center = Offset(size.width / 2, size.height / 2)
+    return center - Offset(dx * half, dy * half) to center + Offset(dx * half, dy * half)
+}
+
+/** The colour [gradient], drawn over [size], has at [point]. */
+internal fun gradientColorAt(gradient: Gradient, palette: Palette, size: GeometrySize, point: Offset): Color {
+    val (from, to) = gradientLine(gradient.angle, size)
+    val line = to - from
+    val fromStart = point - from
+    // How far along the line the point is, from 0 to 100 as the stops are.
+    val position = if (line == Offset.Zero) 0f else (fromStart.x * line.x + fromStart.y * line.y) / line.getDistanceSquared() * 100
+    val nextIndex = gradient.stops.indexOfFirst { it.second >= position }
+    val next = if (nextIndex < 0) gradient.stops.last() else gradient.stops[nextIndex]
+    val previous = if (nextIndex > 0) gradient.stops[nextIndex - 1] else next
+    val end = palette.color(next.first) ?: Color.Transparent
+    if (next.second == previous.second) return end
+    val start = palette.color(previous.first) ?: Color.Transparent
+    // Channel by channel, as the gradient is drawn; Compose's own lerp mixes in another colour space.
+    val fraction = (position - previous.second) / (next.second - previous.second)
+    fun mix(a: Float, b: Float) = a + (b - a) * fraction
+    return Color(mix(start.red, end.red), mix(start.green, end.green), mix(start.blue, end.blue), mix(start.alpha, end.alpha))
 }
 
 internal fun direction(rtl: Boolean) = if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
