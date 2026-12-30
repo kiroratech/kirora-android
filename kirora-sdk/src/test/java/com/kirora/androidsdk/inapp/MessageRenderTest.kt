@@ -66,13 +66,15 @@ internal class MessageRenderTest {
     }
 
     private class Hooks : DisplayHooks {
-        val types = ArrayList<String>()
+        val reports = ArrayList<JsonObject>()
+        val types: List<String> get() = reports.map { it.get("type").asString }
+        val openedLinks = ArrayList<String>()
         var outcome: InAppPresenter.Shown? = null
         override fun newReport(type: String) = JsonObject().apply { addProperty("type", type) }
         override fun report(report: JsonObject, own: Boolean) {
-            types.add(report.get("type").asString)
+            reports.add(report)
         }
-        override fun openLink(url: String) = true
+        override fun openLink(url: String) = openedLinks.add(url)
         override fun track(name: String, properties: JsonObject?) = Unit
         override fun copyText(text: String) = Unit
         override fun requestReview() = Unit
@@ -134,6 +136,33 @@ internal class MessageRenderTest {
             val last = rule.onNodeWithText("10").getUnclippedBoundsInRoot()
             assertEquals("padding $padding, label $showLabel", first.top.value, last.top.value, 1f)
             assertTrue("padding $padding, label $showLabel: $last $close", last.top >= close.bottom)
+            // Only one at a time.
+            shownOn!!.setContentView(android.view.View(shownOn))
+        }
+    }
+
+    /** A catalogue item's card: a tap anywhere on it opens its link and reports a click with the card's id. */
+    @Test
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun aCardThatOpensALinkReportsItsClick() {
+        for (type in listOf("row", "column")) {
+            hooks.reports.clear()
+            hooks.openedLinks.clear()
+            show(
+                """[ { "id": "main", "root": { "type": "column", "padding": 16, "children": [
+                     { "type": "text", "text": "Picked for you" },
+                     { "type": "$type", "id": "item-1", "label": "Running shoes, $80", "padding": 12,
+                       "actions": [ { "type": "openUrl", "url": "https://example.com/shoes" } ],
+                       "children": [ { "type": "text", "text": "Running shoes" }, { "type": "text", "text": "$80" } ] } ] } } ]"""
+            )
+            rule.onNodeWithContentDescription("Running shoes, $80")
+                .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
+                .performClick()
+            rule.waitForIdle()
+            assertEquals(type, listOf("https://example.com/shoes"), hooks.openedLinks)
+            val click = hooks.reports.single { it.get("type").asString == "clicked" }
+            assertEquals(type, "item-1", click.get("componentId").asString)
+            assertEquals(type, "main", click.get("stepId").asString)
             // Only one at a time.
             shownOn!!.setContentView(android.view.View(shownOn))
         }
