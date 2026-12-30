@@ -78,13 +78,17 @@ internal class MessageDisplayTest {
     private val scope = TestScope()
     private val hooks = Hooks { scope.testScheduler.currentTime }
 
-    private fun display(steps: String, display: String = """{ "mode": "modal" }""", html: Boolean = false): MessageDisplay {
+    private fun display(steps: String, display: String = """{ "mode": "modal" }""", html: Boolean = false, opening: Boolean = false): MessageDisplay {
         val json = deliveryJson {
             add("display", JsonParser.parseString(display))
             add("steps", JsonParser.parseString(steps))
         }
         val delivery = (DeliveryCheck.check(json.toString(), Allowed(html = html, push = true)) as Checked.Ok).delivery
-        return MessageDisplay(delivery, hooks, scope) { scope.testScheduler.currentTime }.also { it.opened() }
+        return MessageDisplay(delivery, hooks, scope) { scope.testScheduler.currentTime }.also {
+            it.opened()
+            it.drawn()
+            if (!opening) scope.advanceTimeBy(MessageDisplay.OPENING_MS)
+        }
     }
 
     /** Annex A.1: a modal with two buttons. */
@@ -123,6 +127,90 @@ internal class MessageDisplayTest {
         assertEquals(listOf("displayed", "stepViewed", "clicked"), hooks.types)
         assertEquals("secure", hooks.report("clicked").get("componentId").asString)
         assertTrue(hooks.outcome!!.closed)
+        assertTrue(display.isGone)
+    }
+
+    @Test
+    fun tapsJustAfterItOpensDoNothing() {
+        val display = display(signIn, opening = true)
+        fun tapEverything() {
+            display.activate("mine", listOf(Action.Dismiss))
+            display.close(outside = true)
+            display.close()
+        }
+        tapEverything()
+        scope.advanceTimeBy(299)
+        tapEverything()
+        assertFalse(display.isGone)
+        assertEquals("nothing reported", emptyList<String>(), hooks.types)
+
+        scope.advanceTimeBy(1)
+        display.activate("mine", listOf(Action.Dismiss))
+        assertTrue(display.isGone)
+        assertEquals(listOf("displayed", "stepViewed", "dismissed"), hooks.types)
+    }
+
+    @Test
+    fun tapsWaitAgainWhenItIsDrawnOnAnotherScreen() {
+        val display = display(signIn)
+        display.appearing()
+        // A slow phone, still drawing its first frame there.
+        scope.advanceTimeBy(1_000)
+        display.close()
+        assertFalse(display.isGone)
+        display.drawn()
+        scope.advanceTimeBy(299)
+        display.close()
+        assertFalse(display.isGone)
+        scope.advanceTimeBy(1)
+        display.close()
+        assertTrue(display.isGone)
+    }
+
+    @Test
+    fun anAnswerTappedAsItOpensIsKeptButNotSubmitted() {
+        val display = display(rating, opening = true)
+        display.choose("rating", listOf(5L), submit = true)
+        assertEquals(listOf(5L), display.entry("rating"))
+        assertEquals(emptyList<String>(), hooks.types)
+        scope.advanceTimeBy(300)
+        display.choose("rating", listOf(5L), submit = true)
+        assertEquals("why", display.stepId)
+    }
+
+    @Test
+    fun aButtonSaysCopiedOnlyWhenItCopied() {
+        val copy = listOf(Action.CopyText("SAVE"))
+        val display = display(
+            """[ { "id": "one", "root": { "type": "text", "text": "One" } }, { "id": "two", "root": { "type": "text", "text": "Two" } } ]""",
+            opening = true
+        )
+        display.activate("copy", copy)
+        assertNull("as it opens", display.copied)
+        scope.advanceTimeBy(300)
+        display.activate("go", listOf(Action.GoToStep("two", emptyList())))
+        display.activate("copy", copy)
+        assertEquals("two", display.stepId)
+        assertNull("just after a change of step", display.copied)
+        scope.advanceTimeBy(300)
+        display.activate("copy", copy)
+        assertEquals("copy", display.copied)
+    }
+
+    @Test
+    fun backClosesItEvenAsItOpens() {
+        val display = display(signIn, opening = true)
+        display.back()
+        assertTrue(display.isGone)
+    }
+
+    @Test
+    fun customHtmlsOwnActionsDoNotWaitButATapInItDoes() {
+        val display = display("""[ { "id": "main", "root": { "type": "html", "id": "page", "title": "Page", "html": "<p>Hi</p>" } } ]""", html = true, opening = true)
+        val dismiss = JsonParser.parseString("""{ "type": "dismiss" }""")
+        display.htmlAction("page", dismiss, tapped = true)
+        assertFalse(display.isGone)
+        display.htmlAction("page", dismiss, tapped = false)
         assertTrue(display.isGone)
     }
 
@@ -777,6 +865,96 @@ internal class MessageDisplayTest {
         scope.advanceTimeBy(1_001)
         assertTrue(display.isGone)
         assertEquals("completed", hooks.report("dismissed").get("reason").asString)
+    }
+
+    /** A banner that left the screen and came back, as InAppScreens draws it again. */
+    private fun MessageDisplay.backOnScreen(): MessageDisplay {
+        leave()
+        scope.advanceTimeBy(60_000)
+        return MessageDisplay(delivery, hooks, scope, resume = resumeWithAutoDismissLeft(), now = { scope.testScheduler.currentTime }).also {
+            it.opened()
+            it.inView(true)
+        }
+    }
+
+    @Test
+    fun partWayThroughAutoDismissGoesOnFromWhereItStopped() {
+        val steps = """[ { "id": "one", "root": { "type": "text", "text": "One" } },
+            { "id": "two", "root": { "type": "text", "text": "Two" } },
+            { "id": "three", "autoDismiss": { "value": 5, "unit": "seconds" }, "root": { "type": "text", "text": "Three" } } ]"""
+        val display = display(steps, """{ "mode": "banner", "position": "top", "autoDismiss": { "value": 10, "unit": "seconds" } }""")
+        display.inView(true)
+        scope.advanceTimeBy(4_000)
+        display.activate("next", listOf(Action.GoToStep("two", emptyList())))
+        scope.advanceTimeBy(2_000)
+        // 4 of the display's 10 seconds left.
+        val second = display.backOnScreen()
+        scope.advanceTimeBy(3_000)
+        assertFalse(second.isGone)
+        second.activate("next", listOf(Action.GoToStep("three", emptyList())))
+        scope.advanceTimeBy(3_000)
+        // 2 of the step's own 5 left.
+        val third = second.backOnScreen()
+        scope.advanceTimeBy(1_900)
+        assertFalse(third.isGone)
+        scope.advanceTimeBy(200)
+        assertTrue(third.isGone)
+    }
+
+    @Test
+    fun withNothingEnteredOnItsFirstStepAutoDismissStartsAgain() {
+        val display = display("""[ { "id": "one", "root": { "type": "text", "text": "One" } } ]""",
+            """{ "mode": "banner", "position": "top", "autoDismiss": { "value": 10, "unit": "seconds" } }""")
+        display.inView(true)
+        scope.advanceTimeBy(8_000)
+        val again = display.backOnScreen()
+        scope.advanceTimeBy(9_900)
+        assertFalse(again.isGone)
+        scope.advanceTimeBy(200)
+        assertTrue(again.isGone)
+    }
+
+    @Test
+    fun aRevisionKeepsOnlyTheAnswersItStillAsksFor() {
+        fun steps(vararg components: String) = """[ { "id": "one", "root": { "type": "column", "children": [ ${components.joinToString()} ] } } ]"""
+        fun picker(id: String, vararg values: String) = """{ "type": "choicePicker", "questionId": "$id", "label": "$id", "options": [
+            ${values.joinToString { """{ "value": "$it", "label": "$it" }""" }} ] }"""
+        fun field(id: String) = """{ "type": "textField", "questionId": "$id", "label": "$id" }"""
+        val before = display(steps(picker("plan", "free", "pro"), picker("size", "small", "large"), field("name"), field("team")))
+        before.enter("plan", listOf("pro"))
+        before.enter("size", listOf("large"))
+        before.enter("name", "Ada")
+        before.enter("team", "Blue")
+        val revised = display(steps(picker("plan", "free", "pro", "max"), picker("size", "small", "medium"), field("name")))
+        val resume = before.resume().forRevision(revised.message)
+        assertEquals(mapOf("plan" to listOf("pro"), "name" to "Ada"), resume.entries)
+        assertEquals(before.displayId, resume.displayId)
+    }
+
+    @Test
+    fun aRevisionThatMovesItsTabsKeepsTheChoice() {
+        fun tab(label: String, value: String) = """{ "label": "$label", "children": [ { "type": "choicePicker", "questionId": "plan", "label": "Plan",
+            "options": [ { "value": "$value", "label": "$value" }, { "value": "$value-plus", "label": "$value plus" } ] } ] }"""
+        fun steps(vararg tabs: String) = """[ { "id": "one", "root": { "type": "tabs", "tabs": [ ${tabs.joinToString()} ] } } ]"""
+        val before = display(steps(tab("Monthly", "monthly"), tab("Yearly", "yearly")))
+        before.showTab(before.step.root as Component.Tabs, 1)
+        before.enter("plan\u00001", listOf("yearly"))
+        val revised = display(steps(tab("Yearly", "yearly"), tab("Monthly", "monthly")))
+        val resume = before.resume().forRevision(revised.message)
+        assertEquals(mapOf("plan" to listOf("yearly")), resume.entries)
+        assertEquals(mapOf(0 to 0), resume.tabs)
+    }
+
+    @Test
+    fun aRevisionWithoutThePhonesCountryDropsTheNumber() {
+        fun phone(vararg countries: Pair<String, String>) = """[ { "id": "one", "root": { "type": "textField", "questionId": "phone", "label": "Phone", "inputType": "phone", "countryPicker": true,
+            "countries": [ ${countries.joinToString { """["${it.first}", "${it.second}"]""" }} ] } } ]"""
+        val before = display(phone("NG" to "234", "US" to "1"))
+        before.enter("phone\u0000typed", "8012345678")
+        before.enter("phone\u0000country", "NG")
+        before.enter("phone", "+2348012345678")
+        assertEquals(3, before.resume().forRevision(before.message).entries.size)
+        assertEquals(emptyMap<String, Any>(), before.resume().forRevision(display(phone("US" to "1", "GB" to "44")).message).entries)
     }
 
     @Test

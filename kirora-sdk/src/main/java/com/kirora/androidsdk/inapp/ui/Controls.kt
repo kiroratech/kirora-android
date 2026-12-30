@@ -691,8 +691,8 @@ internal fun MessageTextField(field: Component.TextField, modifier: Modifier) {
     val target = problemTarget(field.questionId)
     val invalid = display.problems.containsKey(field.questionId)
     var choosing by remember { mutableStateOf(false) }
-    val typedKey = "${field.questionId}\u0000typed"
-    val countryKey = "${field.questionId}\u0000country"
+    val typedKey = field.typedKey
+    val countryKey = field.countryKey
     val countries = field.countries
     val country = countries?.let { list ->
         val code = display.entry(countryKey) as? String ?: field.defaultCountry ?: list.first().first

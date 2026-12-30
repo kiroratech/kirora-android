@@ -299,7 +299,11 @@ internal sealed class Component {
         /** A phone number's countries: ISO 3166-1 alpha-2 and calling code, in Kirora's order. */
         val countries: List<Pair<String, String>>?,
         val defaultCountry: String?
-    ) : Question()
+    ) : Question() {
+        /** What a phone field with [countries] keeps beside its answer: the number as typed, and the country chosen. */
+        val typedKey: String get() = "$questionId\u0000typed"
+        val countryKey: String get() = "$questionId\u0000country"
+    }
 
     class Checkbox(
         override val id: String?,

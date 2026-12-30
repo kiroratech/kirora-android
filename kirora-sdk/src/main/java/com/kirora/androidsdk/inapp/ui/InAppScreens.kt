@@ -137,17 +137,21 @@ internal class InAppScreens(
     fun openLink(url: String, onInApp: () -> Unit): Boolean = links.open(url, onInApp)
 
     /**
-     * A display waiting for its step's screen or element, or a snooze, by messageId: it goes on
-     * there for the rest of the visit (correction 17). [elementSince]: when its step's screen
+     * A display waiting for its step's screen or element, its place, or a snooze, by messageId: it
+     * goes on there for the rest of the visit (corrections 17 and 22). [elementSince]: when its step's screen
      * first fitted without the step's element.
      */
     private class Kept(
         val revision: Long,
         val resume: MessageDisplay.Resume,
         /** Outlives a relaunch inside the visit, answers included: only a message with [ownScreens] (correction 22). */
-        val saved: Boolean
+        val saved: Boolean,
+        /** An inline message or a banner that left the screen part way, not snoozed: it goes on without another Confirm (correction 22). */
+        val canSkipConfirm: Boolean = false
     ) {
         @Volatile var elementSince: Long? = null
+        /** The revision whose element that is: a new one may name another. */
+        var elementRevision = revision
     }
 
     private val kept = java.util.concurrent.ConcurrentHashMap<String, Kept>()
@@ -162,12 +166,15 @@ internal class InAppScreens(
     private fun ownScreens(delivery: InAppDelivery): Boolean = delivery.message.steps.any { it.screens != null }
 
     /**
-     * Where a new display of [delivery] goes on from. What was entered fits only its own revision,
-     * and going on without it would lose those answers (correction 22): a newer one then starts
-     * again, and otherwise goes on while it still has the steps taken.
+     * What [delivery] goes on from, while it still has every step taken. A new revision does so only
+     * where its steps have their own screens (correction 17); any other message starts again (correction 22).
      */
-    private fun keptFor(delivery: InAppDelivery): Kept? = kept[delivery.messageId]?.takeIf { tour ->
-        (tour.revision == delivery.revision || tour.resume.entries.isEmpty()) && tour.resume.path.all { delivery.message.step(it) != null }
+    private fun keptFor(delivery: InAppDelivery): Kept? = kept[delivery.messageId]?.takeIf { place ->
+        (place.revision == delivery.revision || (place.saved && ownScreens(delivery))) && place.resume.path.all { delivery.message.step(it) != null }
+    }
+
+    private fun resumeFor(delivery: InAppDelivery): MessageDisplay.Resume? = keptFor(delivery)?.let {
+        if (it.revision == delivery.revision) it.resume else it.resume.forRevision(delivery.message)
     }
 
     /** Messages part way through, waiting or on screen, and tours ended, for a relaunch inside this visit. */
@@ -202,6 +209,10 @@ internal class InAppScreens(
      */
     private fun keptReadyIn(delivery: InAppDelivery, kept: Kept, askedByCustomer: Boolean): Long? {
         val stepId = kept.resume.stepId
+        if (kept.elementRevision != delivery.revision) {
+            kept.elementRevision = delivery.revision
+            kept.elementSince = null
+        }
         if (!placeAvailable(delivery, stepId, element = false) || !primerFits(delivery) || !screenFits(delivery, stepId, askedByCustomer)) {
             kept.elementSince = null
             return null
@@ -341,6 +352,9 @@ internal class InAppScreens(
         else -> false
     }
 
+    override fun canSkipConfirm(delivery: InAppDelivery): Boolean =
+        keptFor(delivery)?.let { it.canSkipConfirm && it.revision == delivery.revision } == true
+
     override fun closed(messageId: String) {
         // Once on screen, its display forgets it as it goes.
         val was = kept.remove(messageId) != null
@@ -391,7 +405,7 @@ internal class InAppScreens(
     override suspend fun show(delivery: InAppDelivery, session: InAppSession): InAppPresenter.Shown = withContext(Dispatchers.Main.immediate) {
         suspendCancellableCoroutine { continuation ->
             if (destroyed) error("The client is gone")
-            val entry = OnScreen(delivery, session, keptFor(delivery)?.resume) { outcome ->
+            val entry = OnScreen(delivery, session, resumeFor(delivery)) { outcome ->
                 if (continuation.isActive) continuation.resume(outcome)
             }
             // Expired before it could open: it's settled already.
@@ -741,7 +755,7 @@ internal class InAppScreens(
         override fun noteDisplayed() {
             checkVisit()
             timing.displayed(delivery.messageId)
-            if (delivery.mode == "banner" || delivery.mode == "inline") visit.noteShown(delivery.messageId)
+            if (delivery.isInlineOrBanner) visit.noteShown(delivery.messageId)
             visit.timingChanged()
         }
 
@@ -758,7 +772,12 @@ internal class InAppScreens(
             if (onScreen[delivery.messageId] === this) onScreen.remove(delivery.messageId)
             reached.remove(delivery.messageId)
             if (outcome.keepForVisit && !outcome.closed) {
-                kept[delivery.messageId] = Kept(delivery.revision, display.resume(), saved = ownScreens(delivery))
+                val isSnoozed = outcome.snoozedForMs != null
+                val resume = if (isSnoozed) display.resume() else display.resumeWithAutoDismissLeft()
+                kept[delivery.messageId] = Kept(
+                    delivery.revision, resume, saved = ownScreens(delivery),
+                    canSkipConfirm = delivery.isInlineOrBanner && resume.isPartWay && !isSnoozed
+                )
             } else {
                 kept.remove(delivery.messageId)
             }

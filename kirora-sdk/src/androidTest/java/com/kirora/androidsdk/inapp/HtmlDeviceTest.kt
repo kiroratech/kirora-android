@@ -209,7 +209,7 @@ internal class HtmlDeviceTest {
         var used = false
         while (!used && android.os.SystemClock.elapsedRealtime() < until) {
             Thread.sleep(200)
-            scenario.onActivity { activity -> if (!display.loading) used = webView(activity.window.decorView)?.let(use) == true }
+            scenario.onActivity { activity -> if (!display.loading && !display.isOpening) used = webView(activity.window.decorView)?.let(use) == true }
         }
         assertTrue("used", used)
         Thread.sleep(1_500)

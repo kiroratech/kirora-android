@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -43,6 +44,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -105,6 +107,16 @@ internal fun MessageFrame(
     closable: Boolean = true
 ) {
     val message = display.message
+    DisposableEffect(display) {
+        display.appearing()
+        onDispose { }
+    }
+    LaunchedEffect(display, display.loading) {
+        // Hidden until its HTML has loaded.
+        if (display.loading) return@LaunchedEffect
+        withFrameNanos { }
+        display.drawn()
+    }
     val dark = isDark()
     val palette = remember(message, dark) { Palette(message.theme, dark) }
     val context = LocalContext.current
@@ -193,7 +205,8 @@ internal fun MessageFrame(
                             }
                             .onSizeChanged { boxHeight = it.height }
                     ) {
-                        Column(Modifier.verticalScroll(scroll)) {
+                        // With nothing to scroll it leaves drags alone, or a banner couldn't be swiped by its words.
+                        Column(Modifier.verticalScroll(scroll, enabled = scroll.maxValue > 0)) {
                             Progress(display, inset.takeIf { closeOver })
                             StepContent(display, reducedMotion, filling, scroll, without = if (pin) trailing else 0, closeInset = inset.takeIf { closeOver })
                         }

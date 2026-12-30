@@ -74,6 +74,9 @@ internal interface InAppPresenter {
     /** Whether the placement or element [delivery] needs is on screen; false for one that needs neither. */
     fun placed(delivery: InAppDelivery): Boolean = false
 
+    /** Whether [delivery] left the screen part way and goes on as the same display, so Kirora isn't asked again (correction 22). */
+    fun canSkipConfirm(delivery: InAppDelivery): Boolean = false
+
     /** [messageId] closed for good, or expired, perhaps without being on screen: its place and answers are forgotten. */
     fun closed(messageId: String) = Unit
 
@@ -390,6 +393,8 @@ internal class InAppSession(
         if (known != null) {
             known.delivery = delivery
             known.notBefore = 0L
+            // Only the revision before was confirmed.
+            known.confirmed = false
         } else {
             held[delivery.messageId] = Held(
                 delivery = delivery,
@@ -531,7 +536,9 @@ internal class InAppSession(
                 evaluate()
             }
         }
-        if (presenter == null || deps.paused() || streamId == null) return
+        if (presenter == null || deps.paused()) return
+        // Offline, only what needs no Confirm.
+        if (streamId == null) ready.retainAll { presenter.canSkipConfirm(it.delivery) }
         // What the customer asked for first, whatever its priority, the latest of them before the others.
         ready.sortWith(
             compareBy<Held> { !askedFor(it.delivery.messageId) }
@@ -560,7 +567,7 @@ internal class InAppSession(
     /** Confirms [waiting] and does what Kirora answers. Returns once it's settled or closed. */
     private suspend fun confirmAndShow(waiting: Held, place: String, presenter: InAppPresenter) {
         val delivery = waiting.delivery
-        val answer: ConfirmAnswer? = if (waiting.confirmed) {
+        val answer: ConfirmAnswer? = if (waiting.confirmed || presenter.canSkipConfirm(delivery)) {
             waiting.confirmed = false
             ConfirmAnswer("show", null, null, null)
         } else {
@@ -677,7 +684,8 @@ internal class InAppSession(
                 ) {
                     held[checked.delivery.messageId]?.apply {
                         notBefore = 0L
-                        confirmed = true
+                        // Not a newer revision that arrived meanwhile.
+                        confirmed = delivery.revision == checked.delivery.revision
                         // The latest asked for goes first.
                         order = -(received++)
                     }

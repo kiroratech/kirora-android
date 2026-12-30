@@ -48,6 +48,10 @@ internal class InAppDelivery(
             else -> INTERRUPTING
         }
 
+    /** Beside the app's own content, which stays in use: not a modal, a fullscreen message or a tooltip. */
+    val isInlineOrBanner: Boolean
+        get() = mode == "inline" || mode == "banner"
+
     companion object {
         const val INTERRUPTING = "interrupting"
     }

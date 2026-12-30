@@ -1,19 +1,21 @@
 package com.kirora.androidsdk.inapp
 
-import androidx.compose.ui.Modifier
-import androidx.compose.foundation.layout.Box
-import org.robolectric.annotation.GraphicsMode
-import androidx.compose.ui.test.getUnclippedBoundsInRoot
-import androidx.compose.ui.test.hasSetTextAction
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onLast
@@ -25,15 +27,18 @@ import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.DpRect
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.kirora.androidsdk.inapp.ui.BannerContent
 import com.kirora.androidsdk.inapp.ui.KeepClear
 import com.kirora.androidsdk.inapp.ui.MessageFrame
 import com.kirora.androidsdk.inapp.ui.onceLoaded
 import com.kirora.androidsdk.model.KiroraInAppAction
+import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,6 +52,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 
 /** Messages drawn with Compose: every component, the close control, questions and their problems. */
 @RunWith(AndroidJUnit4::class)
@@ -99,6 +106,7 @@ internal class MessageRenderTest {
         steps: String,
         display: String = """{ "mode": "modal" }""",
         change: JsonObject.() -> Unit = {},
+        opening: Boolean = false,
         content: @androidx.compose.runtime.Composable (MessageDisplay) -> Unit = { MessageFrame(it) }
     ): MessageDisplay {
         val json = deliveryJson {
@@ -111,6 +119,9 @@ internal class MessageRenderTest {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         activity.setContentView(ComposeView(activity).apply { setContent { content(message) } })
         shownOn = activity
+        // Drawn, then past the time its taps are ignored.
+        rule.waitForIdle()
+        if (!opening) ShadowSystemClock.advanceBy(Duration.ofMillis(MessageDisplay.OPENING_MS))
         return message
     }
 
@@ -720,6 +731,30 @@ internal class MessageRenderTest {
                    "options": [ { "value": 0, "label": "0" }, { "value": 1, "label": "1" } ] } ] } } ]"""
         )
         rule.onNodeWithText("Beside").assertIsDisplayed()
+    }
+
+    @Test
+    fun aSwipeThatStartsAsABannerOpensDoesNotCloseIt() {
+        val banner = show(
+            """[ { "id": "main", "root": { "type": "text", "text": "Hello" } } ]""",
+            """{ "mode": "banner", "position": "top" }""",
+            opening = true
+        ) { BannerContent(it, MutableTransitionState(true), PaddingValues(0.dp)) {} }
+        fun swipeAway() {
+            rule.onNodeWithText("Hello").performTouchInput { down(center) }
+            // The wait ends while the finger is still down.
+            ShadowSystemClock.advanceBy(Duration.ofMillis(MessageDisplay.OPENING_MS))
+            rule.onNodeWithText("Hello").performTouchInput {
+                repeat(5) { moveBy(Offset(0f, -60f)) }
+                up()
+            }
+        }
+        swipeAway()
+        rule.waitForIdle()
+        assertFalse(banner.isGone)
+        swipeAway()
+        rule.waitForIdle()
+        assertTrue(banner.isGone)
     }
 
     @Test

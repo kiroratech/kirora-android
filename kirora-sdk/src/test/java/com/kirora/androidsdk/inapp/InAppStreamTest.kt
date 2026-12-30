@@ -24,6 +24,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -2095,6 +2096,12 @@ internal class InAppStreamTest : KiroraTestBase() {
               "root": { "type": "button", "id": "later", "text": "Later", "actions": [ { "type": "snooze", "for": { "value": 1, "unit": "hours" } } ] } } ]"""))
     }
 
+    /** Has [display]'s first frame drawn, which nothing here does, and lets the time its taps are ignored pass. */
+    private fun finishOpening(display: MessageDisplay) {
+        display.drawn()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(MessageDisplay.OPENING_MS))
+    }
+
     @Test
     fun aSurveyWithScreensOfItsOwnGoesOnWithItsAnswersAfterTheAppEnds() = surveyAcrossALaunch(ownScreens = true)
 
@@ -2143,6 +2150,8 @@ internal class InAppStreamTest : KiroraTestBase() {
         val shown = async(kotlinx.coroutines.Dispatchers.Default) { before.show(delivery, kirora.session) }
         pump("on screen") { before.displayForTesting(delivery.messageId) != null }
         val display = before.displayForTesting(delivery.messageId)!!
+        pump("appearing") { display.isOpening }
+        finishOpening(display)
         display.showTab(display.step.root as Component.Tabs, 1)
         display.enter("name", "Ada")
         display.enter("agree", true)
@@ -2165,6 +2174,8 @@ internal class InAppStreamTest : KiroraTestBase() {
         val again = async(kotlinx.coroutines.Dispatchers.Default) { after.show(delivery, kirora.session) }
         pump("on screen again") { after.displayForTesting(delivery.messageId) != null }
         val next = after.displayForTesting(delivery.messageId)!!
+        pump("appearing again") { next.isOpening }
+        finishOpening(next)
         assertEquals(if (ownScreens) "two" else "one", next.stepId)
         assertEquals("the same display", ownScreens, display.displayId == next.displayId)
         if (ownScreens) {
@@ -2180,6 +2191,214 @@ internal class InAppStreamTest : KiroraTestBase() {
         pump("closed for good") { again.isCompleted }
         waitUntil(message = "forgotten") { "Ada" !in visit.readText() }
         after.destroy()
+    }
+
+    private val twoQuestions: JsonObject.() -> Unit = {
+        add("steps", com.google.gson.JsonParser.parseString("""[
+            { "id": "one", "root": { "type": "column", "children": [ { "type": "textField", "questionId": "name", "label": "Name" },
+                { "type": "button", "id": "next", "text": "Next", "actions": [ { "type": "goToStep", "stepId": "two" } ] } ] } },
+            { "id": "two", "root": { "type": "column", "children": [ { "type": "textField", "questionId": "why", "label": "Why" } ] } } ]"""))
+    }
+
+    private fun reportsSent(type: String) = fake.inAppReports.flatMap { it.getAsJsonArray("reports").map { r -> r.asJsonObject } }.filter { it.get("type").asString == type }
+
+    /** Signed in with [message] sent and a screen in front; [during] asks `shown` for its display, waiting until it's on screen (true) or off it. */
+    private fun withMessageOnScreen(message: JsonObject, during: suspend (Kirora, FakeStream, shown: suspend (Boolean) -> MessageDisplay?) -> Unit) = runBlocking {
+        val kirora = client()
+        org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup()
+        kirora.identify(jwt("user-a"))
+        foreground()
+        val stream = stream(1)
+        stream.connected()
+        stream.delivery(message)
+        val screens = kirora.inApp!!.presenter as com.kirora.androidsdk.inapp.ui.InAppScreens
+        val id = message.get("messageId").asString
+        val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        during(kirora, stream) { isOn ->
+            waitUntil(message = if (isOn) "on screen" else "off screen") {
+                repeat(20) { if (!looper.isIdle) looper.runOneTask() }
+                (screens.displayForTesting(id) != null) == isOn
+            }
+            screens.displayForTesting(id)
+        }
+        kirora.destroy()
+    }
+
+    /** The app's screen with the placement goes away for good, not for a moment. */
+    private fun removePlacement() {
+        com.kirora.androidsdk.ui.InAppPlacements.detached("home_top")
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(java.time.Duration.ofMillis(com.kirora.androidsdk.ui.InAppPlacements.RETURN_MS + 100))
+    }
+
+    private fun inlineSurvey(revision: Long = 1) = deliveryJson(mode = "inline", revision = revision) {
+        getAsJsonObject("display").addProperty("placementId", "home_top")
+        twoQuestions()
+    }
+
+    @Test
+    fun anInlineSurveyLeftPartWayGoesOnAsTheSameDisplay() = withPlacement {
+        withMessageOnScreen(inlineSurvey()) { _, _, shown ->
+            val first = shown(true)!!
+            first.enter("name", "Ada")
+            first.activate("next", listOf(Action.GoToStep("two", emptyList())))
+            removePlacement()
+            shown(false)
+            com.kirora.androidsdk.ui.InAppPlacements.attached("home_top")
+            val second = shown(true)!!
+            assertEquals("two", second.stepId)
+            assertEquals("Ada", second.entry("name"))
+            assertEquals(first.displayId, second.displayId)
+            assertEquals("no second Confirm", 1, fake.inAppConfirms.size)
+            second.close()
+            waitUntil(timeoutMs = 25_000, message = "reported") { reportsSent("dismissed").isNotEmpty() }
+            assertEquals(1, reportsSent("displayed").size)
+            assertEquals(listOf("one", "two"), reportsSent("stepViewed").map { it.get("stepId").asString })
+        }
+    }
+
+    @Test
+    fun anInlineSurveyNotStartedIsConfirmedAndShownAgain() = withPlacement {
+        withMessageOnScreen(inlineSurvey()) { _, _, shown ->
+            val first = shown(true)!!
+            removePlacement()
+            shown(false)
+            com.kirora.androidsdk.ui.InAppPlacements.attached("home_top")
+            assertNotEquals(first.displayId, shown(true)!!.displayId)
+            assertEquals(2, fake.inAppConfirms.size)
+        }
+    }
+
+    @Test
+    fun aNewRevisionOfASurveyLeftPartWayStartsAgain() = withPlacement {
+        withMessageOnScreen(inlineSurvey()) { kirora, stream, shown ->
+            val first = shown(true)!!
+            first.enter("name", "Ada")
+            removePlacement()
+            shown(false)
+            stream.delivery(inlineSurvey(revision = 2))
+            waitUntil(message = "revised") { kirora.session.heldForTesting().single().revision == 2L }
+            com.kirora.androidsdk.ui.InAppPlacements.attached("home_top")
+            val second = shown(true)!!
+            assertNotEquals(first.displayId, second.displayId)
+            assertNull(second.entry("name"))
+            assertEquals(2, fake.inAppConfirms.size)
+        }
+    }
+
+    @Test
+    fun aBannerItsPageRulesHidPartWayGoesOnAsTheSameDisplay() {
+        val banner = deliveryJson(mode = "banner") {
+            getAsJsonObject("display").addProperty("position", "top")
+            add("pageRules", com.google.gson.JsonParser.parseString("""{ "exclude": [ { "platform": "android", "value": "Checkout" } ] }"""))
+            twoQuestions()
+        }
+        withMessageOnScreen(banner) { kirora, _, shown ->
+            val first = shown(true)!!
+            first.enter("name", "Ada")
+            kirora.trackScreenView("Checkout")
+            shown(false)
+            kirora.trackScreenView("Home")
+            val second = shown(true)!!
+            assertEquals(first.displayId, second.displayId)
+            assertEquals("Ada", second.entry("name"))
+            assertEquals("no second Confirm", 1, fake.inAppConfirms.size)
+        }
+    }
+
+    /** Seen, then away with nothing entered, then answered: each step still counts once this visit. */
+    @Test
+    fun aSurveySeenBeforeItWasStartedCountsItsFirstStepOnce() = withPlacement {
+        withMessageOnScreen(inlineSurvey()) { _, _, shown ->
+            shown(true)!!.inView(true)
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(MessageDisplay.DISPLAYED_AFTER_MS + 100))
+            removePlacement()
+            shown(false)
+            com.kirora.androidsdk.ui.InAppPlacements.attached("home_top")
+            shown(true)!!.enter("name", "Ada")
+            removePlacement()
+            shown(false)
+            com.kirora.androidsdk.ui.InAppPlacements.attached("home_top")
+            shown(true)!!.close()
+            waitUntil(timeoutMs = 25_000, message = "reported") { reportsSent("dismissed").isNotEmpty() }
+            assertEquals(1, reportsSent("displayed").size)
+            assertEquals(listOf("one"), reportsSent("stepViewed").map { it.get("stepId").asString })
+        }
+    }
+
+    /** Its next step fits only the banner's own page rules, not this screen. */
+    @Test
+    fun aBannerWhoseNextStepIsForAnotherScreenGoesOnThere() {
+        val banner = deliveryJson(mode = "banner") {
+            getAsJsonObject("display").addProperty("position", "top")
+            add("pageRules", com.google.gson.JsonParser.parseString("""{ "include": [ { "platform": "android", "value": "Home" } ] }"""))
+            twoQuestions()
+            getAsJsonArray("steps")[0].asJsonObject.add("pageRules", com.google.gson.JsonParser.parseString("""{ "include": [ { "platform": "android", "value": "Profile" } ] }"""))
+        }
+        withMessageOnScreen(banner) { kirora, _, shown ->
+            kirora.trackScreenView("Profile")
+            val first = shown(true)!!
+            first.enter("name", "Ada")
+            first.activate("next", listOf(Action.GoToStep("two", emptyList())), byCustomer = false)
+            shown(false)
+            kirora.trackScreenView("Home")
+            val second = shown(true)!!
+            assertEquals("two", second.stepId)
+            assertEquals(first.displayId, second.displayId)
+            assertEquals("Ada", second.entry("name"))
+        }
+    }
+
+    private fun homeBanner(revision: Long, secondStepId: String = "two") = deliveryJson(mode = "banner", revision = revision) {
+        getAsJsonObject("display").addProperty("position", "top")
+        twoQuestions()
+        getAsJsonArray("steps").forEach {
+            it.asJsonObject.add("pageRules", com.google.gson.JsonParser.parseString("""{ "include": [ { "platform": "android", "value": "Home" } ] }"""))
+        }
+        if (secondStepId != "two") {
+            add("steps", com.google.gson.JsonParser.parseString(getAsJsonArray("steps").toString().replace("\"two\"", "\"$secondStepId\"")))
+        }
+    }
+
+    /** On its second step with a name entered, revised to [revised] and back on its screen: the display before and after. */
+    private fun withBannerRevised(revised: JsonObject, check: (before: MessageDisplay, after: MessageDisplay) -> Unit) =
+        withMessageOnScreen(homeBanner(1)) { kirora, stream, shown ->
+            kirora.trackScreenView("Home")
+            val first = shown(true)!!
+            first.enter("name", "Ada")
+            first.activate("next", listOf(Action.GoToStep("two", emptyList())), byCustomer = false)
+            waitUntil(message = "second step") { first.stepId == "two" }
+            stream.delivery(revised)
+            waitUntil(message = "revised") { kirora.session.heldForTesting().single().revision == 2L }
+            kirora.trackScreenView("Profile")
+            shown(false)
+            kirora.trackScreenView("Home")
+            check(first, shown(true)!!)
+            assertEquals("its own Confirm", 2, fake.inAppConfirms.size)
+        }
+
+    @Test
+    fun aRevisedMessageWithItsOwnScreensGoesOnWithItsAnswers() = withBannerRevised(homeBanner(2)) { before, after ->
+        assertEquals("two", after.stepId)
+        assertEquals("Ada", after.entry("name"))
+        assertEquals(before.displayId, after.displayId)
+        assertEquals(2L, after.delivery.revision)
+    }
+
+    @Test
+    fun aRevisionWithoutAStepTakenStartsAgain() = withBannerRevised(homeBanner(2, secondStepId = "other")) { before, after ->
+        assertEquals("one", after.stepId)
+        assertNull(after.entry("name"))
+        assertNotEquals(before.displayId, after.displayId)
+    }
+
+    private fun withPlacement(test: () -> Unit) {
+        com.kirora.androidsdk.ui.InAppPlacements.attached("home_top")
+        try {
+            test()
+        } finally {
+            removePlacement()
+        }
     }
 
     @Test
@@ -2231,7 +2450,10 @@ internal class InAppStreamTest : KiroraTestBase() {
                 if (shown.isCompleted) throw AssertionError("not shown: " + (shown.getCompletionExceptionOrNull() ?: shown.getCompleted().let { "closed=${it.closed} keep=${it.keepForVisit}" }))
                 presenter.displayForTesting(id) != null
             }
-            return presenter.displayForTesting(id)!! to shown
+            val display = presenter.displayForTesting(id)!!
+            pump { display.isOpening }
+            finishOpening(display)
+            return display to shown
         }
         fun MessageDisplay.press() = activate(stepId, ((step.root as Component.Button).actions))
 

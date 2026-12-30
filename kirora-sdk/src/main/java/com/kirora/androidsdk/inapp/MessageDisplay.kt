@@ -104,9 +104,71 @@ internal class MessageDisplay(
         internal val tabs: Map<Int, Int>,
         internal val locked: Int,
         internal val completed: Boolean,
-        internal val displayed: Boolean
+        internal val displayed: Boolean,
+        /** Its step was reported viewed, so it isn't again. */
+        internal val stepViewed: Boolean,
+        /** Null when its autoDismiss starts again. Kept in memory only. */
+        internal val autoDismissLeft: AutoDismissLeft? = null
     ) {
         val stepId: String get() = path.last()
+
+        /** With an answer, or past its first step. */
+        val isPartWay: Boolean get() = entries.isNotEmpty() || path.size > 1
+
+        /**
+         * The same place in a new revision, [revised], with the answers to the questions it still
+         * has (correction 17). Its autoDismiss is the new revision's.
+         */
+        fun forRevision(revised: Message): Resume {
+            val keptEntries = entriesFor(revised)
+            // The panel that was showing, unless the answers are on another now.
+            val panels = tabsIn(revised).withIndex().associate { (at, component) ->
+                val answeredPanels = component.tabs.indices.filter { panel ->
+                    component.tabs[panel].children.any { child -> Message.questionsIn(child).any { it.key in keptEntries } }
+                }
+                val shownPanel = tabs[at]?.takeIf { it in component.tabs.indices } ?: 0
+                at to (if (answeredPanels.isEmpty() || shownPanel in answeredPanels) shownPanel else answeredPanels.first())
+            }
+            return Resume(displayId, path, keptEntries, panels, locked, completed, displayed, stepViewed)
+        }
+
+        private fun entriesFor(revised: Message): Map<String, Any> {
+            val keptEntries = HashMap<String, Any>()
+            val questions = revised.steps.flatMap { Message.questionsIn(it.root) }
+            for (question in questions) when (question) {
+                is Component.Checkbox -> (entries[question.key] as? Boolean)?.let { keptEntries[question.key] = it }
+                is Component.TextField -> keepText(question, keptEntries)
+                is Component.ChoicePicker -> Unit
+            }
+            val pickers = questions.filterIsInstance<Component.ChoicePicker>()
+            fun Component.ChoicePicker.offers(entry: Any) = entry is List<*> && options.any { it.value in entry }
+            // Pickers in different tabs may ask one question, and the tabs may have moved: each choice
+            // goes to its own picker while that still offers it, and then to another that does.
+            val (inPlace, moved) = entries.entries.partition { (key, entry) -> pickers.any { it.key == key && it.offers(entry) } }
+            for ((key, entry) in inPlace + moved) {
+                val values = entry as? List<*> ?: continue
+                val picker = pickers.firstOrNull { it.key == key && it.offers(entry) }
+                    ?: pickers.firstOrNull { it.questionId == key.substringBefore('\u0000') && it.key !in keptEntries && it.offers(entry) } ?: continue
+                val chosen = picker.options.filter { it.value in values }.take(if (picker.multiple) picker.maxSelections else 1)
+                keptEntries[picker.key] = chosen.map { it.value }
+                // An "Other" option's words.
+                chosen.firstNotNullOfOrNull { it.other }?.let { other -> (entries[other.questionId] as? String)?.let { keptEntries[other.questionId] = it } }
+            }
+            return keptEntries
+        }
+
+        private fun keepText(field: Component.TextField, keptEntries: MutableMap<String, Any>) {
+            val answer = entries[field.key] as? String ?: return
+            if (field.countries != null) {
+                // Drawn from these, so without them the field would show another number than its answer.
+                val typed = entries[field.typedKey] as? String ?: return
+                val country = entries[field.countryKey] as? String
+                if (field.countries.none { it.first == country }) return
+                keptEntries[field.typedKey] = typed
+                keptEntries[field.countryKey] = country!!
+            }
+            keptEntries[field.key] = answer
+        }
 
         /**
          * Where it stopped, with what was entered: `completed` replaces the answers Kirora holds, so
@@ -118,6 +180,7 @@ internal class MessageDisplay(
             addProperty("locked", locked)
             addProperty("completed", completed)
             addProperty("displayed", displayed)
+            addProperty("stepViewed", stepViewed)
             add("entries", JsonObject().apply { entries.forEach { (id, entry) -> add(id, Questions.json(entry)) } })
             add("tabs", JsonObject().apply { tabs.forEach { (at, panel) -> addProperty("$at", panel) } })
         }
@@ -133,7 +196,8 @@ internal class MessageDisplay(
                         .mapNotNull { (at, panel) -> at.toIntOrNull()?.let { it to ((panel as? JsonPrimitive)?.asString?.toIntOrNull() ?: 0) } }.toMap(),
                     locked = saved.longField("locked")?.toInt() ?: 0,
                     completed = saved.booleanField("completed"),
-                    displayed = saved.booleanField("displayed")
+                    displayed = saved.booleanField("displayed"),
+                    stepViewed = saved.booleanField("stepViewed")
                 )
             }
 
@@ -148,8 +212,17 @@ internal class MessageDisplay(
         }
     }
 
+    /** What's left (ms) of the display's autoDismiss and of the step's own, each null without one. */
+    internal class AutoDismissLeft(val display: Long?, val step: Long?)
+
+    /** [resume] for a message that left the screen: part way through, its autoDismiss goes on from where it stopped (correction 22). */
+    fun resumeWithAutoDismissLeft(): Resume = resume(if (isPartWay) AutoDismissLeft(displayLeft, stepLeft) else null)
+
     /** Where it is, or for a tour on its way to a step, that step: its answers were sent as it left the one before. */
-    fun resume(): Resume = Resume(displayId, latestPath, entries.toMap(), tabShown.mapKeys { allTabs.indexOf(it.key) }, locked, completed, displayed)
+    fun resume(autoDismissLeft: AutoDismissLeft? = null): Resume = Resume(
+        displayId, latestPath, entries.toMap(), tabShown.mapKeys { allTabs.indexOf(it.key) }, locked, completed, displayed,
+        stepViewed = viewedStepId == latestPath.last(), autoDismissLeft
+    )
 
     val message: Message get() = delivery.message
     val words: InAppWords = InAppWords.of(delivery.message.language)
@@ -192,7 +265,7 @@ internal class MessageDisplay(
     var isGone by mutableStateOf(false)
         private set
 
-    private val allTabs: List<Component.Tabs> get() = message.steps.flatMap { step -> Message.componentsIn(step.root, null) { it as? Component.Tabs } }
+    private val allTabs: List<Component.Tabs> get() = tabsIn(message)
 
     /** The panel each tabs component shows; the first until the customer picks another (format 6.18). */
     val tabShown = mutableStateMapOf<Component.Tabs, Int>().apply {
@@ -216,8 +289,12 @@ internal class MessageDisplay(
     private var completed = resume?.completed ?: false
     /** Reported displayed, or counted as reported (format 15.2). */
     private var displayed = resume?.displayed ?: hooks.displayedBefore
-    /** The same display goes on, after waiting for its step's screen. */
+    /** The same display goes on, after waiting for its step's screen or its place. */
     private val resumed = resume != null
+    /** The step last reported viewed. */
+    private var viewedStepId: String? =
+        // Shown again this visit: its first step counted then, as its display did.
+        if (resume == null) message.steps.first().id.takeIf { displayed } else resume.stepId.takeIf { resume.stepViewed }
     /** At least half of it is in view, with the app in the foreground (format 15.2). */
     private var inView = false
     /** As the host last said, whether or not it had loaded. */
@@ -227,6 +304,9 @@ internal class MessageDisplay(
     private var displayedJob: Job? = null
     /** Activations before this are ignored (format 14.8). */
     private var settledAt = 0L
+    private var openingEndsAt = 0L
+    /** It has only just come on screen: a tap was meant for what was there before, so it does nothing (correction 26). */
+    val isOpening: Boolean get() = now() < openingEndsAt
     /** The path to a tour's next step, while its element is awaited: the step before stays up, its taps ignored (correction 17). */
     private var movingTo: List<String>? = null
     private var movingJob: Job? = null
@@ -237,13 +317,16 @@ internal class MessageDisplay(
     private var expiryJob: Job? = null
 
     /** What's left of the display's autoDismiss, and of the current step's own, which replaces it there (correction 25). */
-    private var displayLeft: Long? = message.display.autoDismissMs
-    private var stepLeft: Long? = step.autoDismissMs
+    private var displayLeft: Long? = resume?.autoDismissLeft.let { if (it != null) it.display else message.display.autoDismissMs }
+    private var stepLeft: Long? = resume?.autoDismissLeft.let { if (it != null) it.step else step.autoDismissMs }
     /** Since when the time has been counting down. */
     private var autoSince: Long? = null
     private var autoJob: Job? = null
     /** The customer is touching it, or focus is inside: autoDismiss waits (format 5.2). */
     private var touched = false
+    /** The latest touch landed as it opened, so a swipe it became doesn't close it (correction 26). */
+    var wasTouchedAsItOpened = false
+        private set
     private var focused = false
     /** Lists and full-screen videos of its own open over it. */
     private var covers = 0
@@ -252,7 +335,7 @@ internal class MessageDisplay(
 
     /** The customer activated [componentId], whose actions are [actions]. */
     fun activate(componentId: String, actions: List<Action>, byCustomer: Boolean = true) {
-        if (settling) return
+        if (settling || (byCustomer && isOpening)) return
         val onlyDismiss = actions.size == 1 && actions[0] is Action.Dismiss
         if (onlyDismiss || byCustomer) {
             sendDisplayed()
@@ -268,22 +351,21 @@ internal class MessageDisplay(
         start(actions, After(componentId = componentId))
     }
 
-    /** The close control, the back control on the first step, or a tap outside a modal. */
+    /** The close control, a swipe, or a tap outside a modal. */
     fun close(outside: Boolean = false) {
         // A tap outside doesn't lose what the customer entered (format 14.6).
-        if (outside && entered) return
-        if (isGone) return
+        if (isGone || isOpening || (outside && entered)) return
         dismiss()
     }
 
-    /** The back control (format 14.6): back a step where it can, otherwise it closes. */
+    /** The back control (format 14.6): back a step where it can, otherwise it closes, even as it opens (correction 26). */
     fun back() {
         if (isGone) return
         // Waiting for a tour's next element, it closes: this step's answers were already sent.
         if (canGoBack && movingTo == null) {
             start(listOf(Action.Back), After())
         } else {
-            close()
+            dismiss()
         }
     }
 
@@ -319,7 +401,7 @@ internal class MessageDisplay(
     /** A choice that answers the step at once, as its submit would (correction 16). */
     fun submitNow() {
         // As any activation: a double tap mustn't also answer the step after (format 14.8).
-        if (settling) return
+        if (settling || isOpening) return
         // Choosing is using the message, however soon: it was displayed before it's answered.
         sendDisplayed()
         start(listOf(Action.Submit), After())
@@ -416,6 +498,7 @@ internal class MessageDisplay(
     fun touched(inside: Boolean) {
         if (touched == inside) return
         touched = inside
+        if (inside) wasTouchedAsItOpened = isOpening
         countDown()
     }
 
@@ -444,14 +527,18 @@ internal class MessageDisplay(
         // A modal or fullscreen message with an answer stays in view.
         val interrupting = delivery.mode == "modal" || delivery.mode == "fullscreen"
         if (interrupting && entered) return
-        remove(InAppPresenter.Shown(closed = false, keepForVisit = step.screens != null))
+        remove(InAppPresenter.Shown(closed = false, keepForVisit = step.screens != null || isPartWay))
     }
+
+    /** An inline message or a banner with an answer, or past its first step: it goes on from there when back (correction 22). */
+    private val isPartWay: Boolean
+        get() = delivery.isInlineOrBanner && (entered || latestPath.size > 1)
 
     /** Recalled, signed out or expired: it goes without a report (format 14.5, 14.6). */
     fun takeDown() = remove(InAppPresenter.Shown(closed = true))
 
     /** Its place went away, such as an inline placement leaving the screen: back to waiting. */
-    fun leave() = remove(InAppPresenter.Shown(closed = false))
+    fun leave() = remove(InAppPresenter.Shown(closed = false, keepForVisit = isPartWay))
 
     // ---- Reports ----------------------------------------------------------------------------
 
@@ -476,7 +563,9 @@ internal class MessageDisplay(
 
     /** The current step shows. Before the message counts as displayed, this waits and goes right after that. */
     private fun stepViewed() {
-        if (displayed) report("stepViewed") { addProperty("stepId", stepId) }
+        if (!displayed) return
+        viewedStepId = stepId
+        report("stepViewed") { addProperty("stepId", stepId) }
     }
 
     private fun dismiss(reason: String? = null) {
@@ -526,7 +615,7 @@ internal class MessageDisplay(
         if (movingTo == null && (outcome.closed || outcome.snoozedForMs != null)) sendAnswered()
         isGone = true
         displayedJob?.cancel()
-        autoJob?.cancel()
+        pauseCountdown()
         expiryJob?.cancel()
         movingJob?.cancel()
         hooks.gone(outcome)
@@ -749,7 +838,7 @@ internal class MessageDisplay(
         // On another screen: it waits there, and goes on at this step when one of its screens
         // opens (correction 17).
         if (!hooks.fits(stepId)) {
-            remove(InAppPresenter.Shown(closed = false, keepForVisit = step.screens != null))
+            remove(InAppPresenter.Shown(closed = false, keepForVisit = step.screens != null || isPartWay))
             return
         }
         wentBack = back
@@ -824,8 +913,19 @@ internal class MessageDisplay(
     fun opened() {
         if (isGone) return
         // Not for one shown again this visit: its first step counted then, as its display did.
-        if (resumed) stepViewed()
+        if (resumed && viewedStepId != stepId) stepViewed()
         if (path.size > 1) hooks.stepReached()
+    }
+
+    /** It's about to be drawn on a screen: as it opens, and again after a rotation or on the next screen. */
+    fun appearing() {
+        // Until it's drawn, however long a slow phone takes.
+        openingEndsAt = Long.MAX_VALUE
+    }
+
+    /** Its first frame there was drawn. */
+    fun drawn() {
+        openingEndsAt = now() + OPENING_MS
     }
 
     // Last, once every property above is set.
@@ -840,6 +940,9 @@ internal class MessageDisplay(
     }
 
     companion object {
+        private fun tabsIn(message: Message): List<Component.Tabs> =
+            message.steps.flatMap { step -> Message.componentsIn(step.root, null) { it as? Component.Tabs } }
+
         /** The `track` actions custom HTML may run per display. */
         const val HTML_TRACKS = 10
 
@@ -847,6 +950,8 @@ internal class MessageDisplay(
         const val DISPLAYED_AFTER_MS = 1_000L
         /** After a change of step, activations are ignored this long (format 14.8). */
         const val STEP_SETTLE_MS = 300L
+        /** After it comes on screen, activations are ignored this long (correction 26). */
+        const val OPENING_MS = STEP_SETTLE_MS
         private const val COPIED_MS = 2_000L
         /** A custom HTML document not loaded by then has failed (format 17.4). */
         const val HTML_LOAD_MS = 5_000L

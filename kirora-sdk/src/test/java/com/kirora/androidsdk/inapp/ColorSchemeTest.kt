@@ -193,6 +193,8 @@ internal class ColorSchemeTest : KiroraTestBase() {
                    { "type": "textField", "questionId": "name", "label": "Name" } ] } } ]"""
         )
         draw { MessageFrame(display) }
+        rule.waitForIdle()
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(MessageDisplay.OPENING_MS))
         rule.onNodeWithText("Next").performClick()
         rule.waitForIdle()
         rule.onNode(hasSetTextAction()).performTextInput("Ada")

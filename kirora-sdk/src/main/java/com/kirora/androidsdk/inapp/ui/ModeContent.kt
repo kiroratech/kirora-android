@@ -237,8 +237,7 @@ internal fun BannerContent(display: MessageDisplay, shown: MutableTransitionStat
                 Modifier
                     .widthIn(max = 600.dp)
                     .fillMaxWidth()
-                    .offset { IntOffset(0, offset.value.roundToInt()) }
-                    .graphicsLayer { alpha = 1f - (abs(offset.value) / maxOf(height, 1)).coerceIn(0f, 0.6f) }
+                    // Outside the offset: measured on what moves, the drag would fall behind the finger.
                     .draggable(
                         orientation = Orientation.Vertical,
                         state = rememberDraggableState { delta ->
@@ -249,7 +248,7 @@ internal fun BannerContent(display: MessageDisplay, shown: MutableTransitionStat
                         onDragStopped = { velocity ->
                             val far = abs(offset.value) > height * 0.4f
                             val flung = if (top) velocity < -1_000f else velocity > 1_000f
-                            if (far || flung) {
+                            if ((far || flung) && !display.wasTouchedAsItOpened) {
                                 swiped()
                                 display.close()
                             } else {
@@ -257,6 +256,8 @@ internal fun BannerContent(display: MessageDisplay, shown: MutableTransitionStat
                             }
                         }
                     )
+                    .offset { IntOffset(0, offset.value.roundToInt()) }
+                    .graphicsLayer { alpha = 1f - (abs(offset.value) / maxOf(height, 1)).coerceIn(0f, 0.6f) }
                     .holdWhileTouched(display)
                     .semantics { liveRegion = LiveRegionMode.Polite }
                     .onSizeChanged { height = it.height },

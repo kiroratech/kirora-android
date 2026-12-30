@@ -14,6 +14,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
@@ -31,7 +32,8 @@ internal class InAppClientTest {
 
     @Before
     fun setUp() {
-        server = ServerSocket(0)
+        // On the address called: with all of them, another program's server on this port could answer.
+        server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
         thread(isDaemon = true) {
             while (!server.isClosed) {
                 val socket = try {
