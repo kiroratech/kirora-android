@@ -20,6 +20,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeProvider
 import android.webkit.JavascriptInterface
@@ -32,6 +33,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.MediaController
 import android.widget.VideoView
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Canvas
@@ -99,6 +101,7 @@ import com.kirora.androidsdk.inapp.Component
 import com.kirora.androidsdk.inapp.Size
 import com.kirora.androidsdk.ui.activity
 import com.kirora.androidsdk.utils.AppLifecycle
+import com.kirora.androidsdk.ui.InAppElements
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -245,7 +248,7 @@ internal fun MessageVideo(video: Component.Video, modifier: Modifier) {
         .onGloballyPositioned { coordinates ->
             val bounds = coordinates.boundsInWindow()
             val height = coordinates.size.height.toFloat()
-            val window = android.graphics.Rect().also { view.getWindowVisibleDisplayFrame(it) }
+            val window = InAppElements.visibleFrameInWindow(view)
             val top = maxOf(bounds.top, window.top.toFloat())
             val bottom = minOf(bounds.bottom, window.bottom.toFloat())
             halfVisible = height > 0 && (bottom - top) >= height / 2
@@ -404,6 +407,7 @@ private fun FilePlayer(video: Component.Video, muted: Boolean, visible: Boolean,
                         seekTo(0)
                         start()
                     } else {
+                        hasEnded = true
                         playing = false
                     }
                 }
@@ -467,13 +471,18 @@ private fun FilePlayer(video: Component.Video, muted: Boolean, visible: Boolean,
             position = view.currentPosition
             view.pause()
             display.covered(true)
-            large[0] = fullScreen(view.context, video, position, silent, display.words.exitFullScreen) { at ->
+            large[0] = openFullScreenVideo(
+                view.context, video, position, silent, display.words.exitFullScreen,
+                onEnded = { display.video(video.id, started = false) },
+                onFailed = onFailed
+            ) { leftAt, wasPlaying ->
                 large[0] = null
                 display.covered(false)
-                position = at
-                if (holder[0] == null) return@fullScreen
-                view.seekTo(at)
-                if (playing) view.start()
+                position = leftAt
+                if (holder[0] == null) return@openFullScreenVideo
+                view.seekTo(leftAt)
+                playing = wasPlaying
+                if (wasPlaying) view.start() else onPaused()
             }
         }
     }
@@ -502,16 +511,52 @@ private fun VideoButton(label: String, glyph: String, onClick: () -> Unit) {
 
 /** A player that says where it was as it's hidden: Android forgets the place when the app goes to the background. */
 private class PlayerView(context: Context, private val onHidden: (Int) -> Unit) : VideoView(context) {
+    /** Asked to play and not paused since, by its own controls or in code. */
+    var shouldPlay = true
+
+    /** It played to its end, and hasn't been started or moved since. */
+    var hasEnded = false
+
+    override fun start() {
+        shouldPlay = true
+        hasEnded = false
+        super.start()
+    }
+
+    override fun pause() {
+        shouldPlay = false
+        super.pause()
+    }
+
+    override fun seekTo(position: Int) {
+        hasEnded = false
+        super.seekTo(position)
+    }
+
+    /** Where to go on from: the start again once it has ended; null while no video is ready, whose length is then -1. */
+    fun resumePosition(): Int? = if (duration < 0) null else if (hasEnded) 0 else currentPosition
+
     override fun onWindowVisibilityChanged(visibility: Int) {
-        val at = currentPosition
-        // From the start again once it has reached its end.
-        if (visibility != View.VISIBLE && at > 0) onHidden(if (at < duration - 250) at else 0)
+        if (visibility != View.VISIBLE) resumePosition()?.let(onHidden)
         super.onWindowVisibilityChanged(visibility)
     }
 }
 
+/**
+ * Android's own video controls. Their window leaves the focus to the video's: otherwise, while they
+ * stay up over a paused video, they'd take every Back and the customer couldn't leave.
+ */
+private class VideoControls(context: Context) : MediaController(context) {
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val params = rootView.layoutParams as? WindowManager.LayoutParams ?: return
+        params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        context.getSystemService(WindowManager::class.java)?.updateViewLayout(rootView, params)
+    }
+}
+
 /** A video's full-screen window. */
-private class LargeVideo(private val dialog: Dialog) {
+internal class LargeVideo(private val dialog: Dialog) {
     var player: MediaPlayer? = null
     var silent = false
 
@@ -525,8 +570,21 @@ private class LargeVideo(private val dialog: Dialog) {
     fun dismiss() = dialog.dismiss()
 }
 
-/** The video on its own over the whole screen, from [position]; [back] gets where it was left. */
-private fun fullScreen(context: Context, video: Component.Video, position: Int, silent: Boolean, closeLabel: String, back: (Int) -> Unit): LargeVideo {
+/**
+ * The video on its own over the whole screen, from [position]. [onEnded] is told each time it
+ * reaches its end, and [onFailed] once it has closed because it can't play; [onClosed] gets where it
+ * was left, and whether it was still playing.
+ */
+internal fun openFullScreenVideo(
+    context: Context,
+    video: Component.Video,
+    position: Int,
+    silent: Boolean,
+    closeLabel: String,
+    onEnded: () -> Unit,
+    onFailed: () -> Unit,
+    onClosed: (Int, Boolean) -> Unit
+): LargeVideo {
     val dialog = Dialog(context, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
     val large = LargeVideo(dialog).also { it.silent = silent }
     var from = position
@@ -536,20 +594,38 @@ private fun fullScreen(context: Context, video: Component.Video, position: Int, 
         contentDescription = video.label
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) player.setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE)
-    player.setMediaController(android.widget.MediaController(context).apply { setAnchorView(frame) })
+    player.setMediaController(VideoControls(context).apply { setAnchorView(frame) })
     player.setOnPreparedListener { mp ->
-        mp.isLooping = video.loop
         large.player = mp
         large.volume()
         player.seekTo(from)
-        player.start()
+        // Prepared again as the app comes back: a pause is kept.
+        if (player.shouldPlay) player.start()
+    }
+    // Looped here, as in the message: a looping player never says it reached the end.
+    player.setOnCompletionListener {
+        onEnded()
+        from = 0
+        if (video.loop) {
+            player.seekTo(0)
+            player.start()
+        } else {
+            player.hasEnded = true
+            player.shouldPlay = false
+        }
+    }
+    // Without this, Android shows an error dialog of its own.
+    player.setOnErrorListener { _, _, _ ->
+        dialog.dismiss()
+        onFailed()
+        true
     }
     player.setVideoURI(android.net.Uri.parse(video.fileUrl))
     dialog.setContentView(frame)
     dialog.setOnDismissListener {
-        val at = player.currentPosition
+        val leftAt = player.resumePosition() ?: from
         player.stopPlayback()
-        back(at)
+        onClosed(leftAt, player.shouldPlay)
     }
     dialog.window?.decorView?.contentDescription = closeLabel
     dialog.show()

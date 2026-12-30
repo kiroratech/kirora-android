@@ -111,7 +111,7 @@ private class InViewWatch(private val display: MessageDisplay, private val view:
         val bounds = at.boundsInWindow()
         val height = at.size.height
         val part = Rect(bounds.left.toInt(), bounds.top.toInt(), bounds.right.toInt(), bounds.bottom.toInt())
-        val window = Rect().also { view.getWindowVisibleDisplayFrame(it) }
+        val window = InAppElements.visibleFrameInWindow(view)
         val visible = InAppElements.visibleInWindow(view, part)?.takeIf { it.intersect(window) }?.height() ?: 0
         reportInView(height > 0 && visible >= minOf(height, view.resources.displayMetrics.heightPixels) / 2f)
     }

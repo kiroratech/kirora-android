@@ -144,6 +144,18 @@ internal object InAppElements {
         return rect.takeIf { !it.isEmpty }
     }
 
+    /**
+     * The part of [view]'s window that nothing such as the keyboard or a system bar covers, in the
+     * window's own coordinates: Android gives it in the screen's, which differ in split screen.
+     */
+    fun visibleFrameInWindow(view: View): Rect {
+        val frame = Rect().also { view.getWindowVisibleDisplayFrame(it) }
+        val onScreen = IntArray(2).also { view.getLocationOnScreen(it) }
+        val inWindow = IntArray(2).also { view.getLocationInWindow(it) }
+        frame.offset(inWindow[0] - onScreen[0], inWindow[1] - onScreen[1])
+        return frame
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private var pending = false
 
