@@ -145,10 +145,15 @@ internal class LogoutDropsUnboundTest : KiroraTestBase() {
         val thread = Thread { kirora.track("Signed Up") }
         tracking.set(thread)
         thread.start()
-        assertTrue("stopped part way", stopped.await(5, TimeUnit.SECONDS))
-        during(kirora) {
+        try {
+            assertTrue("stopped part way", stopped.await(5, TimeUnit.SECONDS))
+            during(kirora) {
+                goOn.countDown()
+                thread.join()
+            }
+        } finally {
+            // Also after a failure: the event holds the queue every later test uses.
             goOn.countDown()
-            thread.join()
         }
     }
 

@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
-import androidx.annotation.WorkerThread
 import androidx.annotation.VisibleForTesting
 import com.kirora.androidsdk.push.PushDisplayConfig
 import com.kirora.androidsdk.push.PushTarget
@@ -346,20 +345,19 @@ internal class KiroraPreferences(context: Context, private val namespace: String
         emptyList()
     }
 
-    fun addSignOutPurges(owners: List<String>) = synchronized(SIGN_OUT_PURGES_LOCK) { editSignOutPurges(getSignOutPurges() + owners).apply() }
+    fun addSignOutPurges(owners: List<String>) = synchronized(SIGN_OUT_PURGES_LOCK) { saveSignOutPurges(getSignOutPurges() + owners) }
 
     /**
-     * [owner]'s events were dropped for one sign-out, or they signed in again. Written at once, off
-     * the main thread, so the next start doesn't drop what is tracked after this.
+     * [owner]'s events were dropped for one sign-out, or they signed in again. Never waits for the
+     * disk: the event queue would wait with it, and a `logout()` on the main thread for the lock.
      */
-    @WorkerThread
     fun removeSignOutPurge(owner: String) = synchronized(SIGN_OUT_PURGES_LOCK) {
         val owed = getSignOutPurges()
-        if (owner in owed) editSignOutPurges(owed - owner).commit()
+        if (owner in owed) saveSignOutPurges(owed - owner)
     }
 
-    private fun editSignOutPurges(owners: List<String>) =
-        prefs.edit().putString(KEY_SIGN_OUT_PURGES, if (owners.isEmpty()) null else JSONArray(owners).toString())
+    private fun saveSignOutPurges(owners: List<String>) =
+        putString(KEY_SIGN_OUT_PURGES, if (owners.isEmpty()) null else JSONArray(owners).toString())
 
     /** Deletions of stored [table] rows that failed and are still owed (see `PendingPurges`). */
     fun pendingPurges(table: String): String? = prefs.getString("$KEY_PENDING_PURGES$table", null)
