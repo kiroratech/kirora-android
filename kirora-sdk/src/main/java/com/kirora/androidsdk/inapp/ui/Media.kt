@@ -499,7 +499,8 @@ private fun VideoButton(label: String, glyph: String, onClick: () -> Unit) {
                 contentDescription = label
                 role = Role.Button
             }
-            .clickable(onClick = onClick),
+            .clip(CircleShape)
+            .clickable(null, Ripple(Color.White), onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         BasicText(

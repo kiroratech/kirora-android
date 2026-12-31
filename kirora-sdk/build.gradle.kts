@@ -32,6 +32,8 @@ android {
     // The device tests' APK behaves as a current app would (notification permission, Android 13+).
     testOptions {
         targetSdk = compileSdk
+        // Compose's own menus need its strings.
+        unitTests.isIncludeAndroidResources = true
     }
 
     defaultConfig {

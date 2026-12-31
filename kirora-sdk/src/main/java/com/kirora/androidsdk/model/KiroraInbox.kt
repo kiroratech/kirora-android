@@ -30,7 +30,9 @@ public class KiroraInboxMessage internal constructor(
      */
     public val iconColor: String? = null,
     /** The fill behind the icon, in the same form as [iconColor]; the inbox's soft fill when null. */
-    public val iconBackgroundColor: String? = null
+    public val iconBackgroundColor: String? = null,
+    /** Its words are written right to left. */
+    internal val isRightToLeft: Boolean = false
 ) {
     public class Button internal constructor(public val title: String, public val url: String) {
         override fun toString(): String = "Button(title=$title)"

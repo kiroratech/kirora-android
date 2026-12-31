@@ -512,7 +512,7 @@ public class Kirora internal constructor(
             } else {
                 newInAppManager.presenter = InAppScreens(application, screensClient(newInAppManager), { processLifecycle() }, context.activity() ?: ResumedActivity.get())
             }
-            inAppCalls.start(newInAppManager, this.options.inboxTheme, this.options.colorScheme, keepsUser = carriedUser != null)
+            inAppCalls.start(newInAppManager, this.options.inboxTheme, this.options.colorScheme, this.options.language, keepsUser = carriedUser != null)
         } else {
             // Off in this app now: an earlier version or build may have saved a user's messages here.
             inAppLeftovers = InAppLeftovers(InAppManager.directory(app, namespace), identity, scope, environment.io, ::trackingAllowed, environment.clock)
@@ -1361,6 +1361,17 @@ public class Kirora internal constructor(
      */
     public fun setInboxTheme(theme: KiroraInboxTheme?) {
         inAppCalls.setInboxTheme(theme)
+    }
+
+    /**
+     * Sets the language of the inbox's own words, such as "Mark all as read", replacing
+     * [KiroraOptions.language]: for when the customer changes the language in your app. [language] is
+     * a BCP 47 tag, such as `fr` or `pt-BR`. An open inbox changes at once. With null, the inbox goes
+     * back to the languages your app declares. An invalid tag counts as null, with a warning logged.
+     * Not kept after a restart, so set it each time. Nothing happens while in-app is off.
+     */
+    public fun setLanguage(language: String?) {
+        inAppCalls.setLanguage(language)
     }
 
     /** Closes the SDK's inbox panel, if it's open. */

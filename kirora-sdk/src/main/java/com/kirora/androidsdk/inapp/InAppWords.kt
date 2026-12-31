@@ -34,8 +34,6 @@ internal class InAppWords private constructor() {
     val tryAgain = "Try again"
     val refresh = "Refresh"
     val backToApp = "Back to the app"
-    val cancel = "Cancel"
-    val closeOptions = "Close options"
     val markAllAsRead = "Mark all as read"
     val changeFailed = "Couldn’t save that change. Try again."
     val markAsRead = "Mark as read"

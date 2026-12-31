@@ -1,15 +1,14 @@
 package com.kirora.androidsdk.inapp
 
-import android.os.LocaleList
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
 
 /**
  * The inbox's words: Kirora's [labels], each by language (the workspace's over Kirora's own), in the
- * nearest of the device's languages, then English. The SDK's own English ([sdk]) stands in for any
+ * nearest of [languages], then English. The SDK's own English ([sdk]) stands in for any
  * that are missing, as before Kirora has answered, and has the few words Kirora doesn't send.
  */
-internal class InboxWords(labels: JsonObject?, val sdk: InAppWords, languages: List<String> = deviceLanguages()) {
+internal class InboxWords(labels: JsonObject?, val sdk: InAppWords, languages: List<String>) {
     val title = label(labels, "title", languages) ?: sdk.inbox
     val emptyTitle = label(labels, "emptyTitle", languages) ?: sdk.inboxEmptyTitle
     val emptyText = label(labels, "emptyText", languages) ?: sdk.inboxEmptyText
@@ -24,8 +23,6 @@ internal class InboxWords(labels: JsonObject?, val sdk: InAppWords, languages: L
     val tryAgain = label(labels, "tryAgain", languages) ?: sdk.tryAgain
     val offline = label(labels, "offline", languages) ?: sdk.inboxOffline
     val refresh = label(labels, "refresh", languages) ?: sdk.refresh
-    val cancel = label(labels, "cancel", languages) ?: sdk.cancel
-    val closeOptions = label(labels, "closeOptions", languages) ?: sdk.closeOptions
     val backToApp = label(labels, "backToApp", languages) ?: sdk.backToApp
     val changeFailed = label(labels, "changeFailed", languages) ?: sdk.changeFailed
     private val unreadCount = label(labels, "unreadCount", languages)
@@ -43,8 +40,6 @@ internal class InboxWords(labels: JsonObject?, val sdk: InAppWords, languages: L
     fun messageOptions(title: String): String = messageOptions?.replace("{title}", title) ?: sdk.messageOptions(title)
 
     private companion object {
-        fun deviceLanguages(): List<String> = LocaleList.getDefault().let { list -> List(list.size()) { list[it].toLanguageTag() } }
-
         fun has(byLanguage: JsonObject, language: String) = byLanguage.keySet().any { it.equals(language, ignoreCase = true) }
 
         /** For each language in turn, its own words or its main language's; then English. */

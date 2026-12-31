@@ -9,6 +9,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -126,6 +127,7 @@ internal fun MessageFrame(
     val sideClose = mode == "banner" || inline
     CompositionLocalProvider(
         LocalPalette provides palette,
+        LocalIndication provides Ripple(palette.text),
         LocalDisplay provides display,
         LocalLayoutDirection provides direction(message.rtl)
     ) {
@@ -439,7 +441,7 @@ internal fun CloseControl(display: MessageDisplay, card: CardLayout, modifier: M
     Box(
         modifier
             .size(TOUCH)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(CircleShape)
             .semantics {
                 contentDescription = display.words.close
                 role = Role.Button

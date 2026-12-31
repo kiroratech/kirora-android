@@ -2,4 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The SDK draws pushes itself; the push module, not this one, normally declares it. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- For AppLanguagesDeviceTest. -->
+    <application android:localeConfig="@xml/locale_config" />
 </manifest>

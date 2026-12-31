@@ -11,6 +11,12 @@
         <item name="android:windowSoftInputMode">adjustResize</item>
     </style>
 
+    <!-- The inbox's window fades in and out. -->
+    <style name="Kirora.InboxFade" parent="">
+        <item name="android:windowEnterAnimation">@anim/kirora_inbox_enter</item>
+        <item name="android:windowExitAnimation">@anim/kirora_inbox_exit</item>
+    </style>
+
     <!-- The element a tooltip points at, set by View.kiroraElementId. -->
     <item name="kirora_element_id" type="id" />
 

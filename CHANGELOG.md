@@ -12,11 +12,12 @@ need to do anything to upgrade.
   New: `KiroraPlacement` and `KiroraPlacementView`, `KiroraInboxButton` and
   `KiroraInboxButtonView`, `KiroraInbox` and `KiroraInboxView` (the inbox in your own screen),
   `Modifier.kiroraElement` and `KiroraElements.setElementId`, `openInbox()`, `closeInbox()`,
-  `setInboxTheme()`, `setColorScheme()`, `addInboxListener`, `getInboxMessages()`,
+  `setInboxTheme()`, `setColorScheme()`, `setLanguage()`, `addInboxListener`, `getInboxMessages()`,
   `fetchNextInboxPage()`, `openInboxMessage()`, `markInboxMessageRead()`,
   `markAllInboxMessagesRead()`, `deleteInboxMessage()`, `addInAppListener`, `pauseInApp()`,
   `resumeInApp()` and `showMessage()`, and the methods that remove those listeners. New options:
-  `inApp`, `allowCustomHtml`, `handleInAppAction`, `linkSchemes`, `inboxTheme` and `colorScheme`.
+  `inApp`, `allowCustomHtml`, `handleInAppAction`, `linkSchemes`, `inboxTheme`, `colorScheme`
+  and `language`.
   See "In-app messages and the inbox" in the README. **Action:** in-app messages are on by default
   and follow your workspace's setting. To keep them off in this app, pass
   `inApp = KiroraInAppOptions(enabled = false)`.

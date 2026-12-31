@@ -448,6 +448,25 @@ screen. If your build shrinks resources, keep a font you name here with
 The inbox first loads the newest 100 messages, and loads older ones when the customer scrolls to the
 end. `unreadCount` always covers the whole inbox.
 
+The inbox's own words, such as "Mark all as read", follow the languages your app declares with
+`android:localeConfig`. The Android Gradle plugin can make the declaration for you: see
+[Per-app language preferences](https://developer.android.com/guide/topics/resources/app-languages).
+If your app declares none, these words are in English.
+
+If your app translates in its own code, set `language` to the language it's shown in:
+
+```kotlin
+KiroraOptions(
+    clientKey = "kirora_pk_...",
+    language = "pt-BR"
+)
+```
+
+When the customer changes the language in your app, call `kirora.setLanguage("fr")`. An open inbox
+changes at once. The SDK doesn't remember this choice after a restart, so set it each time your app
+starts. `language` wins over the languages your app declares, and doesn't change your messages' own
+text.
+
 To draw your own list, take the messages from `addInboxListener`. Then use `openInboxMessage`,
 `markInboxMessageRead`, `markAllInboxMessagesRead` and `deleteInboxMessage`. At the end of the list,
 call `fetchNextInboxPage()` while the listener's `hasMore` is true.

@@ -2,7 +2,6 @@ package com.kirora.androidsdk.inapp
 
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
-import com.google.gson.JsonPrimitive
 import com.kirora.androidsdk.model.KiroraInboxMessage
 import com.kirora.androidsdk.model.KiroraInboxState
 import com.kirora.androidsdk.utils.stringField
@@ -46,7 +45,8 @@ internal class InboxView(
                 language = entry.delivery.stringField("language") ?: "en",
                 // Checked when the entry arrived (InboxEntry.of).
                 iconColor = display.stringField("iconColor"),
-                iconBackgroundColor = display.stringField("iconBackgroundColor")
+                iconBackgroundColor = display.stringField("iconBackgroundColor"),
+                isRightToLeft = entry.delivery.stringField("direction") == "rtl"
             )
         }
     }

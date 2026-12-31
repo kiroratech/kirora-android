@@ -1,9 +1,15 @@
 package com.kirora.androidsdk.inapp
 
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Dialog
 import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
@@ -12,10 +18,12 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.kirora.androidsdk.inapp.ui.InboxActions
 import com.kirora.androidsdk.inapp.ui.InboxPanel
 import com.kirora.androidsdk.inapp.ui.fontContext
+import com.kirora.androidsdk.inapp.ui.inAppWindow
 import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraInboxMessage
 import com.kirora.androidsdk.model.KiroraInboxState
@@ -23,6 +31,7 @@ import com.kirora.androidsdk.model.KiroraInboxTheme
 import com.kirora.androidsdk.model.KiroraInboxTheme.Color
 import com.kirora.androidsdk.ui.InAppInboxUi
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -40,9 +49,10 @@ internal class InboxDeviceTest {
     private val view = mutableStateOf(InboxView.EMPTY)
     @Volatile private var loads = 0
     @Volatile private var retries = 0
+    @Volatile private var opens = 0
 
     private val actions = object : InboxActions {
-        override fun open(messageId: String, button: Int?, onInApp: () -> Unit) = Unit
+        override fun open(messageId: String, button: Int?, onInApp: () -> Unit) { opens++ }
         override fun setRead(messageId: String, read: Boolean, failed: () -> Unit) = Unit
         override fun readAll(failed: () -> Unit) = Unit
         override fun delete(messageId: String, failed: () -> Unit) = Unit
@@ -81,7 +91,10 @@ internal class InboxDeviceTest {
                 fontContext = activity.applicationContext
                 view.value = first
                 WindowCompat.setDecorFitsSystemWindows(activity.window, false)
-                WindowInsetsControllerCompat(activity.window, activity.window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+                // Before Android 11 the first touch would only bring the bars back.
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    WindowInsetsControllerCompat(activity.window, activity.window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+                }
                 activity.setContentView(ComposeView(activity).apply { setContent { InboxPanel(view.value, actions) } })
             }
             Thread.sleep(1_000)
@@ -120,18 +133,84 @@ internal class InboxDeviceTest {
     @Test
     fun pullingDownWhileOfflineReconnects() = show(page(count = 30, hasMore = false, offline = true)) {
         val x = width / 2
-        shell("input motionevent DOWN $x ${height * 3 / 10}")
-        for (step in 4..8) shell("input motionevent MOVE $x ${height * step / 10}")
-        Thread.sleep(300)
-        shoot("pulled")
-        assertEquals("not before it's let go", 0, retries)
-        shell("input motionevent UP $x ${height * 8 / 10}")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            shell("input motionevent DOWN $x ${height * 3 / 10}")
+            for (step in 4..8) shell("input motionevent MOVE $x ${height * step / 10}")
+            Thread.sleep(300)
+            shoot("pulled")
+            assertEquals("not before it's let go", 0, retries)
+            shell("input motionevent UP $x ${height * 8 / 10}")
+        } else {
+            // Older versions have no `input motionevent`, so the pull can't be held.
+            shell("input swipe $x ${height * 3 / 10} $x ${height * 8 / 10} 600")
+        }
         Thread.sleep(700)
         assertEquals(1, retries)
         shoot("refreshing")
         main.post { view.value = page(count = 30, hasMore = false) }
         Thread.sleep(1_200)
         shoot("refreshed")
+    }
+
+    /**
+     * In the inbox's own window, as the app opens it. Not on Android 7, which stops telling a test
+     * what's on screen once any dialog has closed.
+     */
+    @SdkSuppress(minSdkVersion = Build.VERSION_CODES.O)
+    @Test
+    fun backOrATapOutsideClosesTheOptionsMenuBeforeTheInbox() {
+        view.value = page(count = 8, hasMore = false)
+        ActivityScenario.launch(ComponentActivity::class.java).use { scenario ->
+            val closed = AtomicInteger()
+            var window: Dialog? = null
+            scenario.onActivity { activity ->
+                window = inAppWindow(activity, "inbox", { closed.incrementAndGet() }, {}) { InboxPanel(view.value, actions) }.also { it.show() }
+            }
+            val device = instrumentation.uiAutomation
+            // To search every window, as the menu has its own.
+            device.serviceInfo = device.serviceInfo.apply { flags = flags or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS }
+            fun find(what: String): AccessibilityNodeInfo? {
+                fun AccessibilityNodeInfo.search(): AccessibilityNodeInfo? =
+                    if (text?.toString() == what || contentDescription?.toString() == what) this
+                    else (0 until childCount).firstNotNullOfOrNull { getChild(it)?.search() }
+                return device.windows.firstNotNullOfOrNull { it.root?.search() }
+            }
+            fun waitFor(what: String, isThere: Boolean) {
+                val until = SystemClock.elapsedRealtime() + 5_000
+                while ((find(what) != null) != isThere && SystemClock.elapsedRealtime() < until) Thread.sleep(50)
+                assertEquals(what, isThere, find(what) != null)
+            }
+            fun openMenu(name: String) {
+                val options = "Options for Order 3 is on its way"
+                waitFor(options, true)
+                fun bounds() = Rect().also { find(options)?.getBoundsInScreen(it) }
+                // Where it stays, once the window has settled.
+                var button = bounds()
+                val until = SystemClock.elapsedRealtime() + 5_000
+                do {
+                    val last = button
+                    Thread.sleep(200)
+                    button = bounds()
+                } while ((button.isEmpty || button != last) && SystemClock.elapsedRealtime() < until)
+                shell("input tap ${button.centerX()} ${button.centerY()}")
+                waitFor("Delete", true)
+                Thread.sleep(300)
+                shoot(name)
+            }
+            openMenu("options-menu")
+            shell("input keyevent KEYCODE_BACK")
+            waitFor("Delete", false)
+            assertEquals("the inbox stays", 0, closed.get())
+            openMenu("options-menu-again")
+            shell("input tap ${width / 4} ${height * 3 / 4}")
+            waitFor("Delete", false)
+            assertEquals("the message under the tap isn't opened", 0, opens)
+            shell("input keyevent KEYCODE_BACK")
+            val until = SystemClock.elapsedRealtime() + 5_000
+            while (closed.get() == 0 && SystemClock.elapsedRealtime() < until) Thread.sleep(50)
+            assertEquals("then the inbox", 1, closed.get())
+            scenario.onActivity { window?.dismiss() }
+        }
     }
 
     @Test

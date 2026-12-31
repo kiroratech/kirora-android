@@ -5,14 +5,21 @@ import android.icu.text.DateFormat
 import android.icu.text.DisplayContext
 import android.icu.text.RelativeDateTimeFormatter
 import android.icu.util.ULocale
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,6 +30,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
@@ -31,7 +39,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -50,7 +57,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -85,8 +91,10 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.rememberNestedScrollInteropConnection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -103,12 +111,19 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.google.gson.JsonObject
 import com.google.gson.JsonPrimitive
 import com.kirora.androidsdk.inapp.CheckedInboxTheme
@@ -118,11 +133,11 @@ import com.kirora.androidsdk.inapp.InboxView
 import com.kirora.androidsdk.inapp.InboxWords
 import com.kirora.androidsdk.inapp.MessageReader
 import com.kirora.androidsdk.inapp.Theme
+import com.kirora.androidsdk.inapp.inboxLanguages
 import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraInboxMessage
 import com.kirora.androidsdk.model.KiroraInboxTheme
 import com.kirora.androidsdk.ui.InAppInboxUi
-import com.kirora.androidsdk.ui.interceptBack
 import com.kirora.androidsdk.utils.stringField
 import java.util.Calendar
 import java.util.Date
@@ -159,9 +174,9 @@ internal fun InboxActions.closingOnLinks(close: () -> Unit): InboxActions = obje
 
 /**
  * The workspace's inbox settings (template 5.3), with the SDK's own words where it has none, and
- * the app's `inboxTheme` ([app]) over its theme.
+ * the app's `inboxTheme` ([app]) over its theme. Its words are in the nearest of [languages].
  */
-internal class InboxLook(look: JsonObject?, app: CheckedInboxTheme? = null) {
+internal class InboxLook(look: JsonObject?, app: CheckedInboxTheme? = null, languages: List<String> = emptyList()) {
     private val settings = look?.get("settings") as? JsonObject
     val theme: Theme = (MessageReader.theme(look?.get("theme")) ?: DEFAULT_THEME).let { app?.over(it) ?: it }
     /** The inbox's own, as the app's theme sets it; null when it follows the messages'. */
@@ -170,7 +185,7 @@ internal class InboxLook(look: JsonObject?, app: CheckedInboxTheme? = null) {
     val shadow: KiroraInboxTheme.Shadow = app?.shadow ?: KiroraInboxTheme.Shadow.LARGE
     /** Text sizes as drawn, over the 16 they're written for. */
     val textScale: Float get() = theme.baseFontSize / 16f
-    val words = InboxWords(settings?.get("labels") as? JsonObject, InAppWords.of(Locale.getDefault().toLanguageTag()))
+    val words = InboxWords(settings?.get("labels") as? JsonObject, InAppWords.of(languages.firstOrNull() ?: "en"), languages)
     /** bell, envelope or an HTTPS image's address. */
     val icon: String = settings.text("icon") ?: "bell"
     val unreadColor: String = settings.text("unreadIndicatorColor") ?: "accent"
@@ -268,7 +283,6 @@ private fun InboxContent(view: InboxView, look: InboxLook, given: InboxActions, 
         failedShown = false
     }
     val actions = remember(given) { TellingFailures(given) { failures++ } }
-    var optionsOf by remember { mutableStateOf<String?>(null) }
     Box(modifier) {
         // The app's own screen keeps clear of the system bars itself.
         Column(Modifier.fillMaxSize().then(if (frame == Frame.SCREEN) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier)) {
@@ -276,7 +290,7 @@ private fun InboxContent(view: InboxView, look: InboxLook, given: InboxActions, 
             if (failedShown) {
                 BasicText(
                     words.changeFailed,
-                    style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = 14.sp, lineHeight = 20.sp),
+                    style = wordsStyle.copy(color = palette.text, fontSize = 14.sp, lineHeight = 20.sp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(palette.error.copy(alpha = 0.12f).compositeOver(palette.background))
@@ -287,7 +301,7 @@ private fun InboxContent(view: InboxView, look: InboxLook, given: InboxActions, 
             if (view.offline && view.loaded) {
                 BasicText(
                     words.offline,
-                    style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = 14.sp, lineHeight = 20.sp),
+                    style = wordsStyle.copy(color = palette.text, fontSize = 14.sp, lineHeight = 20.sp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(palette.tile)
@@ -306,14 +320,8 @@ private fun InboxContent(view: InboxView, look: InboxLook, given: InboxActions, 
                 messages.isEmpty() -> PullToRefresh(view, actions, frame) {
                     Notice(BELL, 24, words.emptyTitle, words.emptyText, Modifier.fillMaxSize())
                 }
-                else -> PullToRefresh(view, actions, frame) { Messages(view, look, words, actions, list) { optionsOf = it.messageId } }
+                else -> PullToRefresh(view, actions, frame) { Messages(view, look, words, actions, list) }
             }
-        }
-        // Gone with its message, as when it's deleted on another device or someone else signs in.
-        messages.firstOrNull { it.messageId == optionsOf }?.let { message ->
-            // Back closes the options first, then what they are over.
-            OnBack { optionsOf = null }
-            OptionsSheet(message, words, actions, frame) { optionsOf = null }
         }
     }
 }
@@ -327,27 +335,21 @@ private class TellingFailures(private val actions: InboxActions, private val fai
     override fun delete(messageId: String, failed: () -> Unit) = actions.delete(messageId) { failed(); this.failed() }
 }
 
-/** Calls [back] for the back button or gesture, instead of the app's screen, while it's drawn. */
-@Composable
-private fun OnBack(back: () -> Unit) {
-    val view = LocalView.current
-    val latest by rememberUpdatedState(back)
-    DisposableEffect(view) {
-        val interceptor = interceptBack(view, enabled = true) { latest() }
-        onDispose { interceptor.remove() }
-    }
-}
-
 /** The line between rows, and the faint fill of icons, notes and loading shapes. */
 private val Palette.line: Color get() = text.copy(alpha = 0.11f).compositeOver(background)
+
 /**
- * The workspace's inbox look with the app's `inboxTheme` over it, made again when either changes.
- * A low contrast it leads to is logged once for each.
+ * The workspace's inbox look with the app's `inboxTheme` over it, made again when either of them or
+ * the languages change. A low contrast it leads to is logged once for each.
  */
 @Composable
 internal fun rememberInboxLook(view: InboxView): InboxLook {
     val app = InAppInboxUi.theme.value
-    val look = remember(view.look, app) { InboxLook(view.look, app) }
+    val context = LocalContext.current
+    val language = InAppInboxUi.language.value
+    // The user can change their languages, or the app its own, while the inbox is open.
+    val languages = remember(context, language, LocalConfiguration.current) { inboxLanguages(context, language) }
+    val look = remember(view.look, app, languages) { InboxLook(view.look, app, languages) }
     LaunchedEffect(look) { InAppInboxUi.warnIfFaint(view.look, app, look.theme) }
     return look
 }
@@ -359,6 +361,7 @@ internal fun InboxStyle(look: InboxLook, palette: Palette, content: @Composable 
     val scaled = remember(density, look.textScale) { Density(density.density, density.fontScale * look.textScale) }
     CompositionLocalProvider(
         LocalPalette provides palette,
+        LocalIndication provides Ripple(palette.text),
         LocalInboxFont provides fontFamily(look.theme.fontFamily),
         LocalDensity provides scaled,
         content = content
@@ -367,6 +370,14 @@ internal fun InboxStyle(look: InboxLook, palette: Palette, content: @Composable 
 
 /** The inbox's font: the theme's, or the system's. */
 internal val LocalInboxFont = staticCompositionLocalOf<FontFamily?> { null }
+
+/** For the inbox's own words: from the panel's start, read in their own direction, as English is in an Arabic app. */
+private val wordsStyle: TextStyle
+    @Composable get() = TextStyle(
+        fontFamily = LocalInboxFont.current,
+        textDirection = TextDirection.Content,
+        textAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left
+    )
 
 private val KiroraInboxTheme.Shadow.elevation: Dp
     get() = when (this) {
@@ -393,10 +404,12 @@ private fun Header(view: InboxView, words: InboxWords, actions: InboxActions, fr
             .heightIn(min = TOUCH),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (frame == Frame.SCREEN) IconButton(words.backToApp, actions::close) { Glyph(BACK, palette.text, 24.dp) }
+        if (frame == Frame.SCREEN) IconButton(words.backToApp, actions::close) {
+            Glyph(if (LocalLayoutDirection.current == LayoutDirection.Rtl) BACK_RIGHT_TO_LEFT else BACK, palette.text, 24.dp)
+        }
         BasicText(
             words.title,
-            style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
+            style = wordsStyle.copy(color = palette.text, fontSize = 20.sp, lineHeight = 26.sp, fontWeight = FontWeight.Bold),
             modifier = Modifier.weight(1f).semantics { heading() }
         )
         if (view.state.unreadCount > 0) ReadAll(words, actions)
@@ -429,17 +442,17 @@ private fun ReadAll(words: InboxWords, actions: InboxActions) {
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center
     ) {
-        BasicText(words.markAllAsRead, style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
+        BasicText(words.markAllAsRead, style = wordsStyle.copy(color = palette.accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold))
     }
 }
 
-/** A 44 square button named [label], drawing [icon]. */
+/** A 48 square button named [label], drawing [icon]. */
 @Composable
 private fun IconButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, icon: @Composable () -> Unit) {
     Box(
         modifier
             .size(TOUCH)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(CircleShape)
             .semantics {
                 contentDescription = label
                 role = Role.Button
@@ -461,7 +474,7 @@ private fun Notice(icon: String, iconSize: Int, title: String, text: String?, mo
         Glyph(icon, palette.muted, iconSize.dp)
         BasicText(
             title,
-            style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
+            style = wordsStyle.copy(color = palette.text, fontSize = 18.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center),
             modifier = Modifier.padding(top = 6.dp)
         )
         if (text != null) NoticeText(text)
@@ -489,7 +502,7 @@ private fun OlderFailed(words: InboxWords, retry: () -> Unit) {
 @Composable
 private fun NoticeText(text: String) = BasicText(
     text,
-    style = TextStyle(fontFamily = LocalInboxFont.current, color = LocalPalette.current.muted, fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center)
+    style = wordsStyle.copy(color = LocalPalette.current.muted, fontSize = 15.sp, lineHeight = 22.sp, textAlign = TextAlign.Center)
 )
 
 @Composable
@@ -503,11 +516,11 @@ private fun TryAgain(words: InboxWords, retry: () -> Unit) {
             .clip(shape)
             .background(palette.accent, shape)
             .semantics { role = Role.Button }
-            .clickable(onClick = retry)
+            .clickable(null, Ripple(palette.buttonText), onClick = retry)
             .padding(horizontal = 20.dp),
         contentAlignment = Alignment.Center
     ) {
-        BasicText(words.tryAgain, style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.buttonText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
+        BasicText(words.tryAgain, style = wordsStyle.copy(color = palette.buttonText, fontSize = 15.sp, fontWeight = FontWeight.SemiBold))
     }
 }
 
@@ -542,7 +555,7 @@ private const val PAGE_DRAWN_MS = 1_000L
 
 /** The messages, newest first; near the end, older ones load, a grey row showing while they do. */
 @Composable
-private fun Messages(view: InboxView, look: InboxLook, words: InboxWords, actions: InboxActions, list: LazyListState, showOptions: (KiroraInboxMessage) -> Unit) {
+private fun Messages(view: InboxView, look: InboxLook, words: InboxWords, actions: InboxActions, list: LazyListState) {
     val messages = view.state.messages
     val latest by rememberUpdatedState(view)
     var failed by remember { mutableStateOf(false) }
@@ -571,7 +584,10 @@ private fun Messages(view: InboxView, look: InboxLook, words: InboxWords, action
     }
     LazyColumn(Modifier.fillMaxSize(), state = list) {
         items(messages, key = { it.messageId }) { message ->
-            Entry(message, look, words, actions) { showOptions(message) }
+            // In its own direction, which may not be the app's.
+            CompositionLocalProvider(LocalLayoutDirection provides direction(message.isRightToLeft)) {
+                Entry(message, look, words, actions)
+            }
         }
         if (view.state.hasMore) item(key = OLDER) { if (failed) OlderFailed(words) { tries++ } else Loading(words, rows = listOf(0.6f)) }
     }
@@ -699,7 +715,7 @@ private fun Loading(words: InboxWords, rows: List<Float> = listOf(0.7f, 0.45f, 0
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWords, actions: InboxActions, showOptions: () -> Unit) {
+private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWords, actions: InboxActions) {
     val palette = LocalPalette.current
     val unreadColor = palette.color(look.unreadColor) ?: palette.accent
     // Worked out again with each update of the inbox, not each time the row is drawn.
@@ -709,140 +725,176 @@ private fun Entry(message: KiroraInboxMessage, look: InboxLook, words: InboxWord
     var titleMiddle by remember { mutableFloatStateOf(0f) }
     val density = LocalDensity.current
     fun Modifier.levelWithTitle(size: Dp) = offset { IntOffset(0, (titleMiddle - size.toPx() / 2).roundToInt()) }
-    Row(
+    Box(
         Modifier
             .fillMaxWidth()
             .background(if (message.read) Color.Transparent else palette.unreadFill)
             .drawBehind { drawLine(palette.line, Offset(0f, size.height - 0.5.dp.toPx()), Offset(size.width, size.height - 0.5.dp.toPx()), 1.dp.toPx()) }
-            .padding(start = 12.dp, top = 16.dp, bottom = 16.dp, end = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.Top
+            .padding(vertical = 16.dp)
     ) {
-        Box(Modifier.width(9.dp)) {
-            if (!message.read) Box(Modifier.levelWithTitle(9.dp).size(9.dp).background(unreadColor, CircleShape))
-        }
-        Row(Modifier.weight(1f).padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            message.iconUrl?.let { url ->
-                val fill = message.iconBackgroundColor?.let { iconColor(palette, it) } ?: palette.tile
-                Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(fill)) {
-                    Picture(url, 40.dp, Modifier.fillMaxSize(), tint = message.iconColor?.let { iconColor(palette, it) })
-                }
+        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = MESSAGE_CONTENT_END_PADDING), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Box(Modifier.width(9.dp)) {
+                if (!message.read) Box(Modifier.levelWithTitle(9.dp).size(9.dp).background(unreadColor, CircleShape))
             }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(
-                    Modifier
-                        .fillMaxWidth()
-                        .semantics(mergeDescendants = true) {
-                            contentDescription = listOfNotNull(if (message.read) message.title else words.unreadMessage(message.title), message.body, sent).joinToString(", ")
-                            customActions = listOfNotNull(
-                                CustomAccessibilityAction(toggle) { actions.setRead(message.messageId, !message.read); true },
-                                if (message.deletable) CustomAccessibilityAction(words.delete) { actions.delete(message.messageId); true } else null
-                            )
-                        }
-                        .clickable { actions.open(message.messageId, null) },
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        BasicText(
-                            message.title,
-                            style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = if (message.read) FontWeight.Medium else FontWeight.Bold),
-                            onTextLayout = { titleMiddle = density.middleOfCapitals(it.firstBaseline, 16.sp) },
-                            modifier = Modifier.weight(1f).alignByBaseline()
-                        )
-                        BasicText(sent, style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.muted, fontSize = 13.sp, lineHeight = 22.sp), modifier = Modifier.alignByBaseline())
-                    }
-                    message.body?.let {
-                        BasicText(it, style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.muted, fontSize = 15.sp, lineHeight = 22.sp))
+            Row(Modifier.weight(1f).padding(start = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                message.iconUrl?.let { url ->
+                    val fill = message.iconBackgroundColor?.let { iconColor(palette, it) } ?: palette.tile
+                    Box(Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(fill)) {
+                        Picture(url, 40.dp, Modifier.fillMaxSize(), tint = message.iconColor?.let { iconColor(palette, it) })
                     }
                 }
-                message.imageUrl?.let { url ->
-                    Picture(url, 600.dp, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(look.theme.borderRadius.dp)))
-                }
-                if (message.buttons.isNotEmpty()) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        message.buttons.forEachIndexed { index, button ->
-                            val primary = index == 0
-                            val shape = RoundedCornerShape(10.dp)
-                            Box(
-                                Modifier
-                                    .defaultMinSize(minHeight = TOUCH)
-                                    .clip(shape)
-                                    .then(if (primary) Modifier.background(palette.accent, shape) else Modifier.border(1.dp, palette.accent, shape))
-                                    .semantics { role = Role.Button }
-                                    .clickable { actions.open(message.messageId, index) }
-                                    .padding(horizontal = 16.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                BasicText(
-                                    button.title,
-                                    style = TextStyle(fontFamily = LocalInboxFont.current, color = if (primary) palette.buttonText else palette.accent, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            // With no body, what's next would start under the options button.
+                            .padding(bottom = if (message.body == null) 4.dp else 0.dp)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = listOfNotNull(if (message.read) message.title else words.unreadMessage(message.title), message.body, sent).joinToString(", ")
+                                customActions = listOfNotNull(
+                                    CustomAccessibilityAction(toggle) { actions.setRead(message.messageId, !message.read); true },
+                                    if (message.deletable) CustomAccessibilityAction(words.delete) { actions.delete(message.messageId); true } else null
                                 )
+                            }
+                            .clickable { actions.open(message.messageId, null) },
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        // Only this line makes room for the options button: what's below it goes under the button.
+                        Row(Modifier.fillMaxWidth().padding(end = OPTIONS_BUTTON_END_PADDING + TOUCH + 4.dp - MESSAGE_CONTENT_END_PADDING), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            BasicText(
+                                message.title,
+                                style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.text, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = if (message.read) FontWeight.Medium else FontWeight.Bold),
+                                onTextLayout = { titleMiddle = density.middleOfCapitals(it.firstBaseline, 16.sp) },
+                                modifier = Modifier.weight(1f).alignByBaseline()
+                            )
+                            BasicText(sent, style = wordsStyle.copy(color = palette.muted, fontSize = 13.sp, lineHeight = 22.sp), modifier = Modifier.alignByBaseline())
+                        }
+                        message.body?.let {
+                            BasicText(it, style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.muted, fontSize = 15.sp, lineHeight = 22.sp))
+                        }
+                    }
+                    message.imageUrl?.let { url ->
+                        Picture(url, 600.dp, Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(look.theme.borderRadius.dp)))
+                    }
+                    if (message.buttons.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            message.buttons.forEachIndexed { index, button ->
+                                val primary = index == 0
+                                val shape = RoundedCornerShape(10.dp)
+                                Box(
+                                    Modifier
+                                        .defaultMinSize(minHeight = TOUCH)
+                                        .clip(shape)
+                                        .then(if (primary) Modifier.background(palette.accent, shape) else Modifier.border(1.dp, palette.accent, shape))
+                                        .semantics { role = Role.Button }
+                                        .clickable(null, Ripple(if (primary) palette.buttonText else palette.accent)) { actions.open(message.messageId, index) }
+                                        .padding(horizontal = 16.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText(
+                                        button.title,
+                                        style = TextStyle(fontFamily = LocalInboxFont.current, color = if (primary) palette.buttonText else palette.accent, fontSize = 15.sp, lineHeight = 20.sp, fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        IconButton(words.messageOptions(message.title), showOptions, Modifier.levelWithTitle(TOUCH)) { Glyph(MORE, palette.muted, 20.dp, filled = true) }
+        // Gone with its message, as when it's deleted on another device or someone else signs in.
+        var isMenuOpen by remember { mutableStateOf(false) }
+        Box(Modifier.align(Alignment.TopEnd).padding(end = OPTIONS_BUTTON_END_PADDING).levelWithTitle(TOUCH)) {
+            IconButton(words.messageOptions(message.title), { isMenuOpen = true }) { Glyph(MORE, palette.muted, 20.dp, filled = true) }
+            OptionsMenu(isMenuOpen, message, look, actions) { isMenuOpen = false }
+        }
     }
 }
 
-/** A message's options, in a sheet from the bottom: mark read or unread, delete, cancel. */
+/** From a message's text, picture and buttons to the end of its row, and from its options button. */
+private val MESSAGE_CONTENT_END_PADDING = 16.dp
+private val OPTIONS_BUTTON_END_PADDING = 4.dp
+
+/**
+ * A message's options, in a menu by its options button: mark read or unread, and delete. Back or a
+ * tap outside closes it.
+ */
 @Composable
-private fun OptionsSheet(message: KiroraInboxMessage, words: InboxWords, actions: InboxActions, frame: Frame, dismiss: () -> Unit) {
+private fun OptionsMenu(isOpen: Boolean, message: KiroraInboxMessage, look: InboxLook, actions: InboxActions, close: () -> Unit) {
+    val shown = remember { MutableTransitionState(false) }
+    shown.targetState = isOpen
+    if (!shown.currentState && !shown.targetState) return
+    // As it was when the menu opened: what's tapped changes it while the menu fades.
+    val isRead = remember { message.read }
     val palette = LocalPalette.current
-    Column(Modifier.fillMaxSize()) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .background(SCRIM)
-                .semantics { contentDescription = words.closeOptions; role = Role.Button }
-                .clickable(onClick = dismiss)
-        )
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .semantics { paneTitle = words.messageOptions(message.title) }
-                .background(SCRIM)
-                .background(palette.background, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                .then(if (frame == Frame.SCREEN) Modifier.windowInsetsPadding(WindowInsets.navigationBars) else Modifier)
-                // In a short space of the app's.
-                .verticalScroll(rememberScrollState())
-                .padding(top = 14.dp, bottom = 20.dp)
-        ) {
-            BasicText(
-                message.title,
-                style = TextStyle(fontFamily = LocalInboxFont.current, color = palette.muted, fontSize = 14.sp, lineHeight = 20.sp),
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 8.dp)
-            )
-            @Composable
-            fun Choice(label: String, color: Color, divided: Boolean = false, onClick: () -> Unit) {
-                Box(
+    val words = look.words
+    val context = LocalContext.current
+    val reducedMotion = remember { prefersReducedMotion(context) }
+    // A popup starts again from the phone's text size.
+    val density = LocalDensity.current
+    val besideButton = remember(density) { MenuPosition(screenMargin = with(density) { 8.dp.roundToPx() }) }
+    Popup(besideButton, onDismissRequest = close, properties = PopupProperties(focusable = true)) {
+        CompositionLocalProvider(LocalDensity provides density) {
+            AnimatedVisibility(
+                shown,
+                enter = fadeIn(tween(MENU_ENTER_MS)) + if (reducedMotion) EnterTransition.None else scaleIn(tween(MENU_ENTER_MS), initialScale = 0.9f),
+                exit = fadeOut(tween(MENU_EXIT_MS))
+            ) {
+                val shape = RoundedCornerShape(minOf(look.theme.borderRadius, 16).dp)
+                Column(
                     Modifier
-                        .fillMaxWidth()
-                        .then(if (divided) Modifier.drawBehind { drawLine(palette.line, Offset.Zero, Offset(size.width, 0f), 1.dp.toPx()) } else Modifier)
-                        .semantics { role = Role.Button }
-                        .clickable { dismiss(); onClick() }
-                        .defaultMinSize(minHeight = 52.dp)
-                        .padding(horizontal = 20.dp),
-                    contentAlignment = Alignment.CenterStart
+                        .widthIn(min = 160.dp, max = 280.dp)
+                        .width(IntrinsicSize.Max)
+                        .shadow(4.dp, shape)
+                        .background(palette.background, shape)
+                        // A shadow hardly shows in dark mode.
+                        .border(1.dp, palette.line, shape)
+                        .clip(shape)
+                        .semantics { paneTitle = words.messageOptions(message.title) }
+                        // In a short space, as in a small window.
+                        .verticalScroll(rememberScrollState())
+                        .padding(vertical = 8.dp)
                 ) {
-                    BasicText(label, style = TextStyle(fontFamily = LocalInboxFont.current, color = color, fontSize = 16.sp, fontWeight = FontWeight.Medium))
+                    @Composable
+                    fun MenuItem(label: String, color: Color, onClick: () -> Unit) {
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .semantics { role = Role.Button }
+                                .clickable(enabled = isOpen) { close(); onClick() }
+                                .defaultMinSize(minHeight = TOUCH)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            BasicText(label, style = wordsStyle.copy(color = color, fontSize = 16.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium))
+                        }
+                    }
+                    MenuItem(if (isRead) words.markAsUnread else words.markAsRead, palette.text) { actions.setRead(message.messageId, !isRead) }
+                    if (message.deletable) MenuItem(words.delete, palette.error) { actions.delete(message.messageId) }
                 }
             }
-            Choice(if (message.read) words.markAsUnread else words.markAsRead, palette.text) { actions.setRead(message.messageId, !message.read) }
-            if (message.deletable) Choice(words.delete, palette.error) { actions.delete(message.messageId) }
-            Choice(words.cancel, palette.text, divided = true) { }
         }
+    }
+}
+
+private const val MENU_ENTER_MS = 120
+private const val MENU_EXIT_MS = 75
+
+/** Below the button and level with its end, or above it where there's no room, [screenMargin] from the window's sides. */
+internal class MenuPosition(private val screenMargin: Int) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+        val x = if (layoutDirection == LayoutDirection.Ltr) anchorBounds.right - popupContentSize.width else anchorBounds.left
+        val fitsBelow = anchorBounds.bottom + popupContentSize.height + screenMargin <= windowSize.height
+        val y = if (fitsBelow) anchorBounds.bottom else anchorBounds.top - popupContentSize.height
+        return IntOffset(
+            x.coerceIn(screenMargin, maxOf(screenMargin, windowSize.width - popupContentSize.width - screenMargin)),
+            y.coerceIn(screenMargin, maxOf(screenMargin, windowSize.height - popupContentSize.height - screenMargin))
+        )
     }
 }
 
 /** Behind the panel. */
 private val PANEL_COVER = Color(0x80000000)
-
-/** Behind the options sheet. */
-private val SCRIM = Color(0x7A0A0C12)
 
 /**
  * A decorative picture, at most [size] a side: its place is kept while it loads, so the rows below
@@ -889,11 +941,12 @@ internal fun Glyph(path: String, color: Color, size: androidx.compose.ui.unit.Dp
 }
 
 // The design's inbox icons (3 Inbox boards), on a 24 grid.
-private const val BACK = "M15 5l-7 7 7 7"
+private const val BACK = "M20 12H4.5M11 5l-7 7 7 7"
+private const val BACK_RIGHT_TO_LEFT = "M4 12h15.5M13 5l7 7-7 7"
 private const val CLOSE = "M7 7l10 10M17 7L7 17"
 private const val BELL = "M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2.2 2.2 0 0 0 4 0"
 private const val ALERT = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18M12 7.5v5M12 16.2v.3"
-private const val MORE = "M3.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M10.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M17.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0"
+private const val MORE = "M10.2 5.5a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M10.2 12a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0M10.2 18.5a1.8 1.8 0 1 0 3.6 0a1.8 1.8 0 1 0-3.6 0"
 
 /**
  * When a message was sent, short, in [language], as Android words it: "Now", "5 min. ago",

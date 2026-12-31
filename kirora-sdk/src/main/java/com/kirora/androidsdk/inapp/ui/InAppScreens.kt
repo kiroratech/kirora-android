@@ -37,6 +37,7 @@ import com.kirora.androidsdk.utils.KiroraLogger
 import com.kirora.androidsdk.utils.askWrapper
 import com.kirora.androidsdk.utils.booleanField
 import com.kirora.androidsdk.utils.longField
+import io.kirora.sdk.R
 import java.io.File
 import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
@@ -826,6 +827,7 @@ internal class InAppScreens(
                 inboxOver = WeakReference(activity) to actions
                 inboxWindow = inAppWindow(activity, "inbox", ::closeInbox, ::closeInbox) { InboxPanel(InAppInboxUi.view.value, closing) }.also { dialog ->
                     dialog.setOnDismissListener { if (inboxWindow === dialog) inboxWindow = null }
+                    dialog.window?.setWindowAnimations(R.style.Kirora_InboxFade)
                     dialog.show()
                 }
             } catch (e: Exception) {

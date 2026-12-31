@@ -59,17 +59,20 @@ internal class InAppCalls(
     // ---- The client's life ---------------------------------------------------------------------
 
     /**
-     * In-app is on, drawn as [colorScheme] says, with [theme] over the workspace's.
+     * In-app is on, drawn as [colorScheme] says, with [theme] over the workspace's and the inbox's
+     * own words in [language].
      * [keepsUser]: the client it replaces hands over its user.
      */
-    fun start(manager: InAppManager, theme: KiroraInboxTheme?, colorScheme: KiroraColorScheme, keepsUser: Boolean) {
+    fun start(manager: InAppManager, theme: KiroraInboxTheme?, colorScheme: KiroraColorScheme, language: String?, keepsUser: Boolean) {
         this.manager = manager
         val inboxTheme = theme?.let(::checked)
+        val inboxLanguage = language?.validLanguageTagOrNull()
         synchronized(InAppInboxUi) {
             InAppInboxUi.open = ownOpenInbox
             InAppInboxUi.actions = { inboxActions }
             // Before anything draws, so nothing shows first without them.
             InAppInboxUi.theme.value = inboxTheme
+            InAppInboxUi.language.value = inboxLanguage
             activeColorScheme.value = colorScheme
         }
         // The last client's user isn't this one's: their inbox leaves the screen now, not at the next sign-in.
@@ -91,6 +94,7 @@ internal class InAppCalls(
                 if (InAppInboxUi.open == null) {
                     InAppInboxUi.view.value = InboxView.EMPTY
                     InAppInboxUi.theme.value = null
+                    InAppInboxUi.language.value = null
                     activeColorScheme.value = KiroraColorScheme.SYSTEM
                 }
             }
@@ -165,6 +169,11 @@ internal class InAppCalls(
     fun setInboxTheme(theme: KiroraInboxTheme?) {
         val inboxTheme = theme?.let(::checked)
         synchronized(InAppInboxUi) { if (isActive) InAppInboxUi.theme.value = inboxTheme }
+    }
+
+    fun setLanguage(language: String?) {
+        val inboxLanguage = language?.validLanguageTagOrNull()
+        synchronized(InAppInboxUi) { if (isActive) InAppInboxUi.language.value = inboxLanguage }
     }
 
     private fun checked(theme: KiroraInboxTheme) = CheckedInboxTheme(theme) { KiroraLogger.w(it) }

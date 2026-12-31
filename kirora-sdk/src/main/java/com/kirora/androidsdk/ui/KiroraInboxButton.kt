@@ -180,6 +180,9 @@ internal object InAppInboxUi {
     /** The active client's `inboxTheme`, checked; null for the workspace's theme alone. */
     val theme = mutableStateOf<CheckedInboxTheme?>(null)
 
+    /** The active client's `language`, checked; null for the app's declared languages. */
+    val language = mutableStateOf<String?>(null)
+
     /** The look and theme last checked for contrast, so each is logged once. */
     private var faintChecked: Pair<Any?, Any?>? = null
 

@@ -102,6 +102,22 @@ internal class InboxThemeTest : KiroraTestBase() {
     }
 
     @Test
+    fun theLanguageOptionAppliesAtStartAndSetLanguageReplacesIt() {
+        assertNull(KiroraOptions("kirora_pk_test").language)
+        assertEquals("fr", KiroraOptions.Builder("kirora_pk_test").language("fr").build().withClientKey("other").language)
+        val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, language = "fr"))
+        assertEquals("fr", InAppInboxUi.language.value)
+        kirora.setLanguage("pt-BR")
+        assertEquals("pt-BR", InAppInboxUi.language.value)
+        kirora.setLanguage("not a tag")
+        assertNull("an invalid tag counts as none", InAppInboxUi.language.value)
+        kirora.setLanguage("fr")
+        kirora.destroy()
+        ShadowLooper.idleMainLooper()
+        assertNull("not kept for the next client", InAppInboxUi.language.value)
+    }
+
+    @Test
     fun theOptionAppliesAtStartAndSetInboxThemeReplacesIt() {
         val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, inboxTheme = KiroraInboxTheme(baseFontSize = 18)))
         assertEquals(18, InAppInboxUi.theme.value?.baseFontSize)

@@ -92,6 +92,14 @@ public class KiroraOptions private constructor(
      * with a `mode` keeps it for the inbox.
      */
     public val colorScheme: KiroraColorScheme,
+    /**
+     * The language your app is shown in, for the inbox's own words, such as "Mark all as read": a BCP 47
+     * tag, such as `fr` or `pt-BR`. Without Kirora's words in it, they're in English. Left out, they
+     * follow the languages your app declares with `android:localeConfig`, or are in English when it
+     * declares none. Set it if your app translates in its own code, and change it later with
+     * `Kirora.setLanguage`. An invalid tag is ignored, with a warning logged.
+     */
+    public val language: String?,
     @Suppress("UNUSED_PARAMETER") all: Unit
 ) {
     /**
@@ -114,7 +122,7 @@ public class KiroraOptions private constructor(
     ) : this(
         clientKey, fetchUserToken, push, requireTrackingConsent, trackSessions, trackAppLifecycle, logLevel, apiUrl,
         beforeSend, handleDeepLink, onAuthenticationFailed, KiroraInAppOptions(), false, null, emptySet(), null,
-        KiroraColorScheme.SYSTEM, Unit
+        KiroraColorScheme.SYSTEM, null, Unit
     )
 
     /**
@@ -138,11 +146,12 @@ public class KiroraOptions private constructor(
         handleInAppAction: ((action: KiroraInAppAction) -> Unit)? = null,
         linkSchemes: Set<String> = emptySet(),
         inboxTheme: KiroraInboxTheme? = null,
-        colorScheme: KiroraColorScheme = KiroraColorScheme.SYSTEM
+        colorScheme: KiroraColorScheme = KiroraColorScheme.SYSTEM,
+        language: String? = null
     ) : this(
         clientKey, fetchUserToken, push, requireTrackingConsent, trackSessions, trackAppLifecycle, logLevel, apiUrl,
         beforeSend, handleDeepLink, onAuthenticationFailed, inApp, allowCustomHtml, handleInAppAction, linkSchemes,
-        inboxTheme, colorScheme, Unit
+        inboxTheme, colorScheme, language, Unit
     )
 
     internal fun withClientKey(key: String) = KiroraOptions(
@@ -162,7 +171,8 @@ public class KiroraOptions private constructor(
         handleInAppAction = handleInAppAction,
         linkSchemes = linkSchemes,
         inboxTheme = inboxTheme,
-        colorScheme = colorScheme
+        colorScheme = colorScheme,
+        language = language
     )
 
     /** For Java: set only the options you need. Each setter returns the builder. */
@@ -183,6 +193,7 @@ public class KiroraOptions private constructor(
         private var linkSchemes: Set<String> = emptySet()
         private var inboxTheme: KiroraInboxTheme? = null
         private var colorScheme = KiroraColorScheme.SYSTEM
+        private var language: String? = null
 
         public fun fetchUserToken(fetch: (suspend () -> String?)?): Builder = apply { fetchUserToken = fetch }
         public fun push(options: KiroraPushOptions?): Builder = apply { push = options }
@@ -201,6 +212,7 @@ public class KiroraOptions private constructor(
         public fun linkSchemes(schemes: Set<String>): Builder = apply { linkSchemes = schemes }
         public fun inboxTheme(theme: KiroraInboxTheme?): Builder = apply { inboxTheme = theme }
         public fun colorScheme(scheme: KiroraColorScheme): Builder = apply { colorScheme = scheme }
+        public fun language(tag: String?): Builder = apply { language = tag }
 
         public fun build(): KiroraOptions = KiroraOptions(
             clientKey = clientKey,
@@ -219,7 +231,8 @@ public class KiroraOptions private constructor(
             handleInAppAction = handleInAppAction,
             linkSchemes = linkSchemes,
             inboxTheme = inboxTheme,
-            colorScheme = colorScheme
+            colorScheme = colorScheme,
+            language = language
         )
     }
 }

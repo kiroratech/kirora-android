@@ -10,12 +10,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasScrollToIndexAction
@@ -26,8 +26,13 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import com.google.gson.JsonParser
 import com.kirora.androidsdk.inapp.ui.InboxActions
+import com.kirora.androidsdk.inapp.ui.MenuPosition
 import com.kirora.androidsdk.inapp.ui.closingOnLinks
 import com.kirora.androidsdk.model.KiroraInboxState
 import com.kirora.androidsdk.ui.InAppInboxUi
@@ -80,12 +85,12 @@ internal class PlacedInboxTest {
         InAppInboxUi.view.value = InboxView.EMPTY
     }
 
-    private fun view(count: Int, hasMore: Boolean = false, loaded: Boolean = true, offline: Boolean = false, from: Int = 1): InboxView {
+    private fun view(count: Int, hasMore: Boolean = false, loaded: Boolean = true, offline: Boolean = false, from: Int = 1, read: Boolean = false): InboxView {
         val messages = (from until from + count).map { n ->
             val id = "10000000-0000-4000-8000-" + n.toString().padStart(12, '0')
             InboxView.message(InboxEntry.of(JsonParser.parseString("""{"delivery":{"format":"1.0","messageId":"$id","dispatchId":"88888888-8888-4888-8888-888888888888","revision":1,
                 "priority":0,"expiresAt":"2099-01-01T00:00:00.000Z","language":"en","direction":"ltr",
-                "display":{"mode":"inbox","title":"Message $n","sentAt":"2026-12-20T09:00:00.000Z"}},"read":false,"deletable":true}""").asJsonObject)!!)!!
+                "display":{"mode":"inbox","title":"Message $n","sentAt":"2026-12-20T09:00:00.000Z"}},"read":$read,"deletable":true}""").asJsonObject)!!)!!
         }
         return InboxView(KiroraInboxState(count, messages, hasMore), null, loaded = loaded, offline = offline)
     }
@@ -300,26 +305,45 @@ internal class PlacedInboxTest {
     }
 
     @Test
-    fun backClosesTheOptionsBeforeTheAppsScreenAndTheyGoWithTheirMessage() {
-        var left = 0
-        activity.onBackPressedDispatcher.addCallback(object : androidx.activity.OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() { left++ }
-        })
-        fun back() { activity.onBackPressedDispatcher.onBackPressed(); rule.waitForIdle() }
+    fun theOptionsMenuGoesWithItsMessage() {
         show(view(3))
         rule.onNodeWithContentDescription("Options for Message 1").performClick()
         rule.waitForIdle()
         rule.onNodeWithText("Delete").assertExists()
-        back()
-        rule.onAllNodesWithText("Delete").assertCountEquals(0)
-        assertEquals(0, left)
-        back()
-        assertEquals("the app's own again", 1, left)
-        rule.onNodeWithContentDescription("Options for Message 1").performClick()
-        rule.waitForIdle()
+        rule.onAllNodesWithText("Cancel").assertCountEquals(0)
         // Someone else's inbox now.
         set(view(3, from = 10))
         rule.onAllNodesWithText("Delete").assertCountEquals(0)
+    }
+
+    @Test
+    fun aSecondTapWhileTheOptionsMenuClosesDoesNothing() {
+        show(view(3))
+        rule.onNodeWithContentDescription("Options for Message 1").performClick()
+        rule.waitForIdle()
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithText("Mark as read").performClick()
+        // Read now, as the menu fades.
+        InAppInboxUi.view.value = view(3, read = true)
+        rule.mainClock.advanceTimeByFrame()
+        rule.mainClock.advanceTimeByFrame()
+        rule.onAllNodesWithText("Mark as unread").assertCountEquals(0)
+        rule.onNodeWithText("Mark as read").performClick()
+        rule.mainClock.autoAdvance = true
+        rule.waitForIdle()
+        assertEquals(listOf("read true"), calls)
+        rule.onAllNodesWithText("Mark as read").assertCountEquals(0)
+    }
+
+    @Test
+    fun theOptionsMenuOpensBesideItsButtonAndStaysInTheWindow() {
+        val position = MenuPosition(screenMargin = 8)
+        val menu = IntSize(160, 100)
+        fun at(button: IntRect, direction: LayoutDirection) = position.calculatePosition(button, IntSize(360, 640), direction, menu)
+        assertEquals("below, level with its end", IntOffset(192, 148), at(IntRect(304, 100, 352, 148), LayoutDirection.Ltr))
+        assertEquals("right to left", IntOffset(8, 148), at(IntRect(8, 100, 56, 148), LayoutDirection.Rtl))
+        assertEquals("above near the bottom", IntOffset(192, 460), at(IntRect(304, 560, 352, 608), LayoutDirection.Ltr))
+        assertEquals("8 from the side", IntOffset(192, 148), at(IntRect(308, 100, 356, 148), LayoutDirection.Ltr))
     }
 
     @Test

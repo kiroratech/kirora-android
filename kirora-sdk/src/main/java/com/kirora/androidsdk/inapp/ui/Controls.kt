@@ -239,6 +239,26 @@ internal fun ChoicePicker(picker: Component.ChoicePicker, modifier: Modifier) {
 /** Whether choosing [option] answers the step at once: not one whose words are still to be typed. */
 private fun Component.ChoicePicker.submitsOn(option: Option) = submitOnChoose && !multiple && option.other == null
 
+/** At an option's start: a radio circle, or a tick box when several may be chosen, hollow until it's chosen. */
+@Composable
+private fun OptionMark(isSelected: Boolean, multiple: Boolean = false, invalid: Boolean = false) {
+    val palette = LocalPalette.current
+    val shape = if (multiple) RoundedCornerShape(minOf(palette.theme.borderRadius, 6).dp) else CircleShape
+    Box(
+        Modifier
+            .padding(end = 12.dp)
+            .size(22.dp)
+            .background(if (isSelected) palette.accent else Color.Transparent, shape)
+            .border(if (isSelected) 1.dp else 1.5.dp, if (isSelected) palette.accent else if (invalid) palette.error else palette.edge, shape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isSelected) {
+            if (multiple) Tick(palette.buttonText, Modifier.size(16.dp), 2.5f)
+            else Box(Modifier.size(10.dp).background(palette.buttonText, CircleShape))
+        }
+    }
+}
+
 /**
  * An option as format 8.4 draws it, as the web does: a list row tinted with an accent edge when
  * chosen, a radio circle or tick box at its start; a chip filled with a tick. At 45% and disabled
@@ -272,21 +292,7 @@ private fun OptionBox(picker: Component.ChoicePicker, option: Option, isSelected
             Tick(palette.buttonText, Modifier.padding(end = 6.dp).size(16.dp))
         }
         if (!chip) {
-            // A radio circle, or a tick box when several may be chosen: hollow until chosen.
-            val markShape = if (picker.multiple) RoundedCornerShape(minOf(palette.theme.borderRadius, 6).dp) else CircleShape
-            Box(
-                Modifier
-                    .padding(end = 12.dp)
-                    .size(22.dp)
-                    .background(if (isSelected) palette.accent else Color.Transparent, markShape)
-                    .border(if (isSelected) 1.dp else 1.5.dp, if (isSelected) palette.accent else if (invalid) palette.error else palette.edge, markShape),
-                contentAlignment = Alignment.Center
-            ) {
-                if (isSelected) {
-                    if (picker.multiple) Tick(palette.buttonText, Modifier.size(16.dp), 2.5f)
-                    else Box(Modifier.size(10.dp).background(palette.buttonText, CircleShape))
-                }
-            }
+            OptionMark(isSelected, picker.multiple, invalid)
         }
         if (!chip && option.detail != null) {
             // Its detail at the end, such as a price (format 6.19).
@@ -644,12 +650,12 @@ private fun Choice(label: String, style: androidx.compose.ui.text.TextStyle, sel
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        OptionMark(selected)
         BasicText(
             label,
             style = style.copy(color = if (muted) palette.muted else palette.text, fontWeight = if (selected) FontWeight.SemiBold else style.fontWeight),
             modifier = Modifier.weight(1f)
         )
-        if (selected) Tick(palette.accent, Modifier.size(20.dp))
     }
 }
 
