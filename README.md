@@ -574,6 +574,26 @@ SDK's name and version. No device model, network, carrier, hardware or advertisi
 identifiers are collected. Push registration also sends the app and OS versions, locale and
 time zone. Review your own properties before shipping.
 
+## Demo app
+
+The demo (`app`) is one screen: sign in, track events, in-app messages, the inbox, consent, push and device
+ids, like the React Native and Flutter examples. To configure it, copy `app/config.example.json` to
+`app/config.local.json` (git-ignored), set `apiUrl` and your public `clientKey`, then mint a test user token:
+
+```sh
+KIRORA_TOKEN_SECRET=<token secret> node scripts/mint-token.js test-user-1
+```
+
+Send the test user a message while the app is open. An inline message for `home_top` shows below the title,
+and a tooltip for `track_event` points at the "Track event" button.
+
+For push, add your Firebase project's `app/google-services.json` (package `io.kirora.demo`) and set
+`pushEnabled` to `true`.
+
+```sh
+./gradlew :app:installDebug
+```
+
 ## Contributing
 
 Building from source, tests and local publications: see [CONTRIBUTING.md](CONTRIBUTING.md).

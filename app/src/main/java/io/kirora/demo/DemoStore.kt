@@ -3,266 +3,128 @@ package io.kirora.demo
 import android.app.Application
 import android.content.Context
 import android.graphics.Color
-import androidx.core.content.edit
-import com.google.gson.Gson
-import com.google.gson.reflect.TypeToken
+import android.util.Log
 import com.kirora.androidsdk.Kirora
 import com.kirora.androidsdk.model.KiroraOptions
 import com.kirora.androidsdk.model.KiroraPushOptions
+import com.kirora.androidsdk.model.KiroraState
 import com.kirora.androidsdk.model.LogLevel
+import com.kirora.androidsdk.model.PushStatus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-data class Settings(
-    val clientKey: String = "",
-    val apiUrl: String = DEFAULT_API_URL,
-    val userToken: String = "",
-    val showInForeground: Boolean = true
+/** Build-time settings, read from `app/config.local.json`. A real app asks its own backend for the user token. */
+object Config {
+    val apiUrl: String = BuildConfig.API_URL.ifEmpty { "https://api.kirora.io" }
+    val clientKey: String = BuildConfig.CLIENT_KEY
+    val userToken: String = BuildConfig.USER_TOKEN
+    val pushAppId: String = BuildConfig.PUSH_APP_ID
+    val pushEnabled: Boolean = BuildConfig.PUSH_ENABLED
+}
+
+data class LastPush(val event: String, val data: Map<String, String>)
+
+/** Everything the screen shows. */
+data class DemoState(
+    val kirora: KiroraState? = null,
+    val pushStatus: PushStatus? = null,
+    val lastPush: LastPush? = null,
+    val unread: Int = 0,
+    val paused: Boolean = false,
+    val lastInApp: String = "none",
+    val message: String = "Ready."
 )
 
-enum class InboxKind { RECEIVED, OPENED }
-
-data class InboxItem(
-    val at: Long,
-    val kind: InboxKind,
-    val title: String,
-    val body: String,
-    val data: Map<String, String>
-)
-
-data class SentEvent(val at: Long, val name: String, val properties: Map<String, Any?>)
-
-/** What the SDK reports right now; re-read every second and after each action. */
-data class Snapshot(
-    val connected: Boolean = false,
-    val identified: Boolean = false,
-    val deviceId: String? = null,
-    val sessionId: String? = null,
-    val pushToken: String? = null,
-    val pushConsent: Boolean = false,
-    val queued: Int = 0
-)
-
-const val DEFAULT_API_URL = "https://api.kirora.io"
-
-/**
- * Everything the demo shows comes from the real SDK talking to the real Kirora server: the key
- * and user token are the ones you enter, and pushes are whatever the server sends.
- */
-class DemoStore(private val app: Application) {
-    private val prefs = app.getSharedPreferences("demo", Context.MODE_PRIVATE)
-    private val gson = Gson()
+/** One client for the whole app, created with the process so a push that starts the app finds it running. */
+class DemoStore(app: Application) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val _settings = MutableStateFlow(loadSettings())
-    val settings: StateFlow<Settings> = _settings.asStateFlow()
+    private val _state = MutableStateFlow(DemoState())
+    val state: StateFlow<DemoState> = _state.asStateFlow()
 
-    private val _kirora = MutableStateFlow<Kirora?>(null)
-    val kirora: StateFlow<Kirora?> = _kirora.asStateFlow()
-
-    private val _inbox = MutableStateFlow(loadList<InboxItem>(KEY_INBOX))
-    val inbox: StateFlow<List<InboxItem>> = _inbox.asStateFlow()
-
-    private val _sent = MutableStateFlow<List<SentEvent>>(emptyList())
-    val sent: StateFlow<List<SentEvent>> = _sent.asStateFlow()
-
-    private val _snapshot = MutableStateFlow(Snapshot())
-    val snapshot: StateFlow<Snapshot> = _snapshot.asStateFlow()
-
-    private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 8)
-    val notices: SharedFlow<String> = _notices.asSharedFlow()
-
-    private val onForeground: (Map<String, String>) -> Unit = { add(InboxKind.RECEIVED, it) }
-    private val onOpened: (Map<String, String>) -> Unit = { add(InboxKind.OPENED, it) }
-
-    @Volatile private var queued = 0
+    val kirora = Kirora(
+        app,
+        KiroraOptions(
+            clientKey = Config.clientKey,
+            apiUrl = Config.apiUrl,
+            trackAppLifecycle = true,
+            logLevel = LogLevel.DEBUG,
+            push = if (Config.pushEnabled) {
+                KiroraPushOptions(
+                    pushAppId = Config.pushAppId.ifEmpty { null },
+                    smallIconResId = R.drawable.ic_stat_kirora,
+                    accentColor = Color.parseColor("#3550D6")
+                )
+            } else null,
+            // Called when a message's button runs an action of this app's own.
+            handleInAppAction = { Log.i("KiroraDemo", "In-app action: ${it.action} ${it.value.orEmpty()}") },
+            // Called when the SDK needs a (fresh) user token. Your backend signs it.
+            fetchUserToken = { Config.userToken.ifEmpty { null } }
+        )
+    )
 
     init {
-        // The app's say over pushes that arrive while it is open; Kirora shows them by default.
-        Kirora.setForegroundNotificationHandler { _settings.value.showInForeground }
-        if (_settings.value.clientKey.isNotBlank()) startSdk()
-        scope.launch {
-            _kirora.collectLatest { k ->
-                val flow = k?.getQueuedEventCountFlow() ?: return@collectLatest
-                flow.collect { queued = it; refresh() }
-            }
-        }
+        kirora.addForegroundNotificationListener { data -> _state.value = _state.value.copy(lastPush = LastPush("received", data)) }
+        kirora.addNotificationClickListener { data -> _state.value = _state.value.copy(lastPush = LastPush("tapped", data)) }
+        kirora.addInboxListener { inbox -> _state.value = _state.value.copy(unread = inbox.unreadCount) }
+        kirora.addInAppListener { event -> _state.value = _state.value.copy(lastInApp = event.type.name.lowercase()) }
         scope.launch {
             while (true) {
                 refresh()
-                delay(1000)
+                delay(2000)
             }
         }
     }
 
-    fun connect(clientKey: String, apiUrl: String) {
-        val key = clientKey.trim()
-        if (key.isEmpty()) return notice("Enter your client key first")
-        val url = apiUrl.trim().ifEmpty { DEFAULT_API_URL }
-        update { it.copy(clientKey = key, apiUrl = url) }
-        startSdk()
-        if (_kirora.value?.isInitialized == true) notice("Connected") else notice("The SDK refused this key or URL")
+    fun signIn() = run("Sign in") {
+        check(Config.userToken.isNotEmpty()) { "no user token in app/config.local.json" }
+        kirora.identify(Config.userToken)
     }
 
-    fun disconnect() {
-        _kirora.value?.logoutAsync()
-        update { it.copy(clientKey = "", userToken = "") }
-        _kirora.value = null
-        refresh()
+    fun signOut() = run("Sign out") { kirora.logout() }
+
+    fun trackEvent() = run("Track event") { kirora.track("Button Tapped", mapOf("screen" to "Home")) }
+
+    fun trackScreen() = run("Screen view") { kirora.trackScreenView("Home") }
+
+    fun flush() = run("Flush") { kirora.flush() }
+
+    fun setPaused(on: Boolean) {
+        _state.value = _state.value.copy(paused = on)
+        run("Pause messages") { if (on) kirora.pauseInApp() else kirora.resumeInApp() }
     }
 
-    fun signIn(token: String) {
-        val kirora = _kirora.value ?: return notice("Connect first")
-        val value = token.trim()
-        if (value.isEmpty()) return notice("Paste a user token from your backend")
-        update { it.copy(userToken = value) }
-        kirora.identifyAsync(value, onError = { notice("Sign-in failed: ${it.message}") })
-        notice("Signed in")
-        refresh()
-    }
+    fun openInbox() = run("Open the inbox") { kirora.openInbox() }
 
-    fun signOut() {
-        _kirora.value?.logoutAsync()
-        update { it.copy(userToken = "") }
-        notice("Signed out")
-        refresh()
-    }
+    fun setTrackingConsent(on: Boolean) = run("Tracking consent") { kirora.setTrackingConsent(on) }
 
-    fun setShowInForeground(show: Boolean) = update { it.copy(showInForeground = show) }
+    fun setPushConsent(on: Boolean) = run("Marketing consent") { kirora.setPushConsent(on) }
 
-    fun setPushConsent(granted: Boolean) {
-        _kirora.value?.setPushConsentAsync(granted)
-        refresh()
-    }
+    fun requestPushPermission(context: Context) = run("Permission") { kirora.requestPushPermission(context).wireValue }
 
-    suspend fun requestPush(context: Context) {
-        val kirora = _kirora.value ?: return notice("Connect first")
-        val result = kirora.requestPushPermission(context)
-        notice("Notification permission: ${result.wireValue}")
-        refresh()
-    }
-
-    fun track(name: String, properties: Map<String, Any?>) {
-        val kirora = _kirora.value ?: return notice("Connect first")
-        if (name.isBlank()) return notice("Give the event a name")
-        kirora.track(name.trim(), properties.ifEmpty { null })
-        _sent.update { (listOf(SentEvent(System.currentTimeMillis(), name.trim(), properties)) + it).take(30) }
-        refresh()
-    }
-
-    fun trackScreen(name: String) {
-        val kirora = _kirora.value ?: return notice("Connect first")
-        kirora.trackScreenView(name)
-        _sent.update { (listOf(SentEvent(System.currentTimeMillis(), "Screen Viewed", mapOf("name" to name))) + it).take(30) }
-        refresh()
-    }
-
-    fun flush() {
-        val kirora = _kirora.value ?: return notice("Connect first")
-        scope.launch(Dispatchers.IO) {
-            kirora.flush()
+    /** Runs an SDK call, reports its outcome and re-reads the state. */
+    private fun run(label: String, work: suspend () -> Any?) {
+        scope.launch {
+            val outcome = try {
+                work() as? String ?: "ok"
+            } catch (e: Exception) {
+                Log.w("KiroraDemo", "$label failed", e)
+                e.message ?: e.javaClass.simpleName
+            }
+            _state.value = _state.value.copy(message = "$label: $outcome")
             refresh()
         }
     }
 
-    fun clearInbox() {
-        _inbox.value = emptyList()
-        saveList(KEY_INBOX, _inbox.value)
-    }
-
-    private fun startSdk() {
-        val s = _settings.value
-        val instance = Kirora(
-            app,
-            KiroraOptions(
-                clientKey = s.clientKey,
-                apiUrl = s.apiUrl,
-                fetchUserToken = { _settings.value.userToken.ifEmpty { null } },
-                push = KiroraPushOptions(
-                    smallIconResId = R.drawable.ic_stat_kirora,
-                    accentColor = Color.parseColor("#4F46E5")
-                ),
-                logLevel = LogLevel.DEBUG
-            )
-        )
-        instance.addForegroundNotificationListener(onForeground)
-        instance.addNotificationClickListener(onOpened)
-        _kirora.value = instance
-        if (s.userToken.isNotEmpty()) instance.identifyAsync(onError = { notice("Sign-in failed: ${it.message}") })
-        refresh()
-    }
-
-    private fun add(kind: InboxKind, data: Map<String, String>) {
-        val item = InboxItem(
-            at = System.currentTimeMillis(),
-            kind = kind,
-            title = data["title"].orEmpty(),
-            body = data["body"].orEmpty(),
-            data = data
-        )
-        _inbox.update { (listOf(item) + it).take(50) }
-        saveList(KEY_INBOX, _inbox.value)
-    }
-
-    private fun refresh() {
-        val k = _kirora.value
-        _snapshot.value = if (k == null || !k.isInitialized) {
-            Snapshot()
-        } else {
-            Snapshot(
-                connected = true,
-                identified = k.isIdentified,
-                deviceId = k.deviceId,
-                sessionId = k.sessionId,
-                pushToken = k.pushToken,
-                pushConsent = k.pushConsent,
-                queued = queued
-            )
-        }
-    }
-
-    private fun notice(message: String) {
-        _notices.tryEmit(message)
-    }
-
-    private fun update(change: (Settings) -> Settings) {
-        _settings.value = change(_settings.value)
-        val s = _settings.value
-        prefs.edit {
-            putString("clientKey", s.clientKey)
-            putString("apiUrl", s.apiUrl)
-            putString("userToken", s.userToken)
-            putBoolean("showInForeground", s.showInForeground)
-        }
-    }
-
-    private fun loadSettings() = Settings(
-        clientKey = prefs.getString("clientKey", "").orEmpty(),
-        apiUrl = prefs.getString("apiUrl", DEFAULT_API_URL).orEmpty(),
-        userToken = prefs.getString("userToken", "").orEmpty(),
-        showInForeground = prefs.getBoolean("showInForeground", true)
-    )
-
-    private inline fun <reified T> loadList(key: String): List<T> = try {
-        gson.fromJson(prefs.getString(key, null), object : TypeToken<List<T>>() {}.type) ?: emptyList()
-    } catch (_: Exception) {
-        emptyList()
-    }
-
-    private fun saveList(key: String, list: List<Any>) = prefs.edit { putString(key, gson.toJson(list)) }
-
-    private companion object {
-        const val KEY_INBOX = "inbox"
+    private suspend fun refresh() {
+        val state = kirora.getState()
+        val pushStatus = kirora.getPushStatus()
+        _state.value = _state.value.copy(kirora = state, pushStatus = pushStatus)
     }
 }
