@@ -97,6 +97,8 @@ internal class OwnerDecisionsTest : KiroraTestBase() {
         delay(200)
         assertEquals("not registered with the refused token", 1, fake.deviceRegistrations.size)
 
+        // Kirora takes the new token, for the waiting event too.
+        fake.batchResponder = null
         kirora.identify(jwt("user-a", nonce = "new"))
         waitUntil(message = "registered with the new token") { fake.deviceRegistrations.size == 2 }
     }
