@@ -48,7 +48,7 @@ internal class OwnerDecisionsTest : KiroraTestBase() {
     @Test
     fun aTokenRefusedForEventsAlsoHoldsAppOpens() = runBlocking {
         val kirora = start(push)
-        kirora.identify(token)
+        kirora.identifyAndFlush(token)
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(401, "UNAUTHORIZED") }
         kirora.track("E")
         kirora.waitQueued(1)
@@ -97,6 +97,8 @@ internal class OwnerDecisionsTest : KiroraTestBase() {
         delay(200)
         assertEquals("not registered with the refused token", 1, fake.deviceRegistrations.size)
 
+        // Kirora takes the new token, for the waiting event too.
+        fake.batchResponder = null
         kirora.identify(jwt("user-a", nonce = "new"))
         waitUntil(message = "registered with the new token") { fake.deviceRegistrations.size == 2 }
     }
@@ -112,6 +114,19 @@ internal class OwnerDecisionsTest : KiroraTestBase() {
         }
         assertEquals(401, error?.status)
         assertTrue("never sent", fake.pushConsentRequests.isEmpty())
+    }
+
+    @Test
+    fun aRefusedUsersEventsAreNeverSentForTheNextUser() = runBlocking {
+        val kirora = refusedAfterRegistering()
+        kirora.track("Last")
+        kirora.logout()
+        val sentBefore = fake.batchRequests.size
+        fake.batchResponder = null
+        kirora.identify(jwt("user-b"))
+        kirora.track("Theirs")
+        kirora.flush()
+        assertEquals(listOf("Theirs"), fake.batchRequests.drop(sentBefore).flatMap { it.events }.map { it.name })
     }
 
     @Test

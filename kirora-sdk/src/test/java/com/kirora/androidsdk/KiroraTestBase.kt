@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Before
 
@@ -41,6 +42,8 @@ internal abstract class KiroraTestBase {
 
     @After
     fun baseTearDown() {
+        // Robolectric clears the queue that saves preferences between tests: a save cut off there never ends.
+        runBlocking { withTimeout(10_000) { Kirora.awaitConsentSavedForTesting() } }
         Kirora.resetForTesting()
     }
 
@@ -51,7 +54,7 @@ internal abstract class KiroraTestBase {
         clock: () -> Long = System::currentTimeMillis
     ): Kirora {
         // A restart reads what the previous client saved.
-        runBlocking { Kirora.awaitConsentSavedForTesting() }
+        runBlocking { withTimeout(10_000) { Kirora.awaitConsentSavedForTesting() } }
         val kirora = Kirora(context, options, KiroraEnvironment(clock = clock, pushBridge = bridge, apiService = fake))
         runBlocking {
             kirora.awaitReady()
@@ -65,11 +68,21 @@ internal abstract class KiroraTestBase {
 
     /** A client with user-a signed in. */
     protected suspend fun signedIn(options: KiroraOptions = KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false)): Kirora =
-        start(options).also { it.identify(jwt("user-a")) }
+        start(options).also { it.identifyAndFlush(jwt("user-a")) }
+
+    /** Signs in and waits for the upload that starts, so what is tracked next stays queued until the test sends it. */
+    protected suspend fun Kirora.identifyAndFlush(token: String) {
+        identify(token)
+        signInFlush?.join()
+    }
 
     protected suspend fun Kirora.queued(): Int = databaseForTesting!!.eventDao().getCount()
 
-    protected suspend fun Kirora.waitQueued(n: Int) = waitUntil(message = "$n queued events") { queued() == n }
+    protected suspend fun Kirora.waitQueued(n: Int) = try {
+        waitUntil(message = "$n queued events") { queued() == n }
+    } catch (e: AssertionError) {
+        throw AssertionError("${e.message}: ${queued()} queued, sent ${fake.sentEventNames}", e)
+    }
 
     /** Names of the events waiting from before sign-in. */
     protected suspend fun Kirora.waiting(): List<String> = databaseForTesting!!.eventDao().unowned().map { it.name }

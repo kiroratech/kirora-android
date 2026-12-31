@@ -24,3 +24,21 @@
 
 # Found by name when push = true (android-sdk-push artifact).
 -keep interface com.kirora.androidsdk.push.KiroraPushBridge { *; }
+
+# Named in the manifest for AndroidX Startup.
+-keep class com.kirora.androidsdk.ui.KiroraStartup { <init>(); }
+
+# Called by name from custom HTML in a message.
+-keepclassmembers class com.kirora.androidsdk.inapp.ui.** {
+    @android.webkit.JavascriptInterface <methods>;
+}
+
+# Google Play's in-app review, called by name when the app includes it.
+-keep class com.google.android.play.core.review.ReviewManagerFactory { public static ** create(android.content.Context); }
+-keep interface com.google.android.play.core.review.ReviewManager { *; }
+-keep class com.google.android.gms.tasks.Task {
+    public boolean isSuccessful();
+    public ** getResult();
+    public ** addOnCompleteListener(com.google.android.gms.tasks.OnCompleteListener);
+}
+-keep interface com.google.android.gms.tasks.OnCompleteListener { *; }

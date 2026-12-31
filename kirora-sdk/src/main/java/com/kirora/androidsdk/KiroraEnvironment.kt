@@ -1,5 +1,6 @@
 package com.kirora.androidsdk
 
+import com.kirora.androidsdk.inapp.InAppDependencies
 import com.kirora.androidsdk.net.KiroraApiService
 import com.kirora.androidsdk.push.KiroraPushBridge
 import kotlinx.coroutines.CoroutineDispatcher
@@ -12,5 +13,7 @@ internal class KiroraEnvironment(
     /** Replaces the `android-sdk-push` bridge found by name. */
     val pushBridge: KiroraPushBridge? = null,
     /** Replaces the API client, so work begun at startup already talks to it. */
-    val apiService: KiroraApiService? = null
+    val apiService: KiroraApiService? = null,
+    /** The in-app stream's waits, shortened in tests. */
+    val inAppTiming: InAppDependencies.Timing = InAppDependencies.Timing()
 )

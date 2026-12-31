@@ -1,5 +1,6 @@
 package com.kirora.androidsdk.utils
 
+import androidx.annotation.VisibleForTesting
 import io.kirora.sdk.BuildConfig
 
 /**
@@ -34,6 +35,7 @@ internal object SdkInfo {
         return true
     }
 
+    @VisibleForTesting
     fun resetForTesting() {
         name = NAME
         version = VERSION

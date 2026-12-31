@@ -37,6 +37,14 @@ internal fun JsonObject.errorCode(): String? =
 internal fun JsonObject.stringField(name: String): String? =
     (get(name) as? JsonPrimitive)?.takeIf { it.isString }?.asString
 
+/** The member [name] when it is a JSON number, else null. */
+internal fun JsonObject.longField(name: String): Long? =
+    (get(name) as? JsonPrimitive)?.takeIf { it.isNumber }?.asLong
+
+/** Whether the member [name] is the JSON value `true`. */
+internal fun JsonObject.booleanField(name: String): Boolean =
+    (get(name) as? JsonPrimitive)?.takeIf { it.isBoolean }?.asBoolean == true
+
 /** The answer as a [KiroraApiError]. Reads the error body unless it was read already and passed as [body]. */
 internal fun Response<*>.toApiError(body: JsonObject? = errorObject()): KiroraApiError {
     val code = body?.errorCode()

@@ -37,6 +37,21 @@ internal class AuditRoundTwoTest : KiroraTestBase() {
     }
 
     @Test
+    fun aSignOutSendsAnEventStillBeingWritten() = runBlocking {
+        val kirora = signedIn()
+        val token = kirora.identity.user!!.token
+        val release = CountDownLatch(1)
+        Kirora.holdQueueForTesting(release)
+        kirora.track("Purchase")
+        val leaving = async { kirora.logout() }
+        delay(100)
+        release.countDown()
+        leaving.await()
+        assertTrue("${fake.sentEventNames}", "Purchase" in fake.sentEventNames)
+        assertEquals("as whoever signed out", "Bearer $token", fake.batchAuthorizations.last())
+    }
+
+    @Test
     fun aSignInAbandonedByLogoutNoLongerCountsAsUnderWay() = runBlocking {
         withSignInUnderWay(push = KiroraPushOptions()) { kirora ->
             kirora.logout()
@@ -69,7 +84,7 @@ internal class AuditRoundTwoTest : KiroraTestBase() {
     @Test
     fun aTokenRefusedForPushHoldsTheManualFlushToo() = runBlocking {
         val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, push = KiroraPushOptions()))
-        kirora.identify(jwt("user-a"))
+        kirora.identifyAndFlush(jwt("user-a"))
         kirora.track("E")
         kirora.waitQueued(1)
         // Kirora refuses the token on a push call (no fetchUserToken): every request as them waits.

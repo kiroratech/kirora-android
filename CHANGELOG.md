@@ -3,6 +3,76 @@
 All notable changes to the Kirora Android SDK are recorded here. Each entry says whether apps
 need to do anything to upgrade.
 
+## 0.2.0 (unreleased)
+
+### Added
+- **In-app messages and the inbox.** Modals, banners, full-screen messages, tooltips, inline
+  messages and surveys from your workspace, drawn with Jetpack Compose, and an inbox with an
+  unread count. They show only to a signed-in user and follow the workspace's in-app setting.
+  New: `KiroraPlacement` and `KiroraPlacementView`, `KiroraInboxButton` and
+  `KiroraInboxButtonView`, `KiroraInbox` and `KiroraInboxView` (the inbox in your own screen),
+  `Modifier.kiroraElement` and `KiroraElements.setElementId`, `openInbox()`, `closeInbox()`,
+  `setInboxTheme()`, `setColorScheme()`, `setLanguage()`, `addInboxListener`, `getInboxMessages()`,
+  `fetchNextInboxPage()`, `openInboxMessage()`, `markInboxMessageRead()`,
+  `markAllInboxMessagesRead()`, `deleteInboxMessage()`, `addInAppListener`, `pauseInApp()`,
+  `resumeInApp()` and `showMessage()`, and the methods that remove those listeners. New options:
+  `inApp`, `allowCustomHtml`, `handleInAppAction`, `linkSchemes`, `inboxTheme`, `colorScheme`
+  and `language`.
+  See "In-app messages and the inbox" in the README. **Action:** in-app messages are on by default
+  and follow your workspace's setting. To keep them off in this app, pass
+  `inApp = KiroraInAppOptions(enabled = false)`.
+- **`KiroraOptions.Builder`**, for Java apps: set only the options you need.
+- **`AuthenticationFailureReason`**, the name our other SDKs use for `AuthFailureReason`. In Kotlin you
+  can use either name; Java apps keep using `AuthFailureReason`.
+- **Dependencies:** Jetpack Compose UI and foundation (no Material), AndroidX Activity and AndroidX
+  Startup. Compose UI is part of the public API, so it's on your compile classpath. If your app uses
+  an older Compose version, Gradle raises it to the SDK's.
+
+### Changed
+- **Links open only screens that accept browsable links**, for push links too: an activity needs
+  `<category android:name="android.intent.category.BROWSABLE" />` in its intent filter, as for
+  a link from a web page. A screen the app keeps internal can no longer be opened by a link.
+  **Action:** add the category to the intent filter of any screen your push links open. Intent
+  filters for app links and custom schemes usually include it already.
+- `handleDeepLink` is also called for in-app and inbox message links.
+
+### Fixed
+- **Signing out behind a Wi-Fi sign-in page.** If the page answered in Kirora's place, the SDK
+  stopped trying to remove the user's push registration, so the device could still get their
+  notifications. It now tries again for up to 24 hours, until Kirora itself answers.
+  **Action:** none.
+- **Signing out as the app closes.** If the app closed before `logout()` had finished, events the
+  user had left unsent could go to the next person to sign in. The next start now removes them.
+  **Action:** none.
+- **Signing out while the device registers for push.** If the app closed before Kirora answered,
+  the device could go on getting the signed-out user's notifications. The next start now removes
+  the registration. **Action:** none.
+- **An event tracked while someone signs in or out.** One tracked on another thread at that moment
+  could go to the wrong user. Each event now goes to whoever was signed in when it was recorded.
+  **Action:** none.
+- **An `identify()` replaced by a later one** no longer throws if its token can't be fetched. The
+  later one answers for who is signed in. **Action:** none.
+- **Events tracked just before `logout()`.** An event tracked right before a sign-out could be
+  dropped instead of sent. The sign-out now waits for it, within its 5-second limit.
+  **Action:** none.
+- **`setPushEnabled()` during a slow sign-in.** The choice was saved only after the sign-in ended, so
+  closing the app before then lost it, and a device with push turned off could keep getting pushes.
+  It's now saved at once, and the next start finishes turning push off if the app was closed first.
+  Of several quick calls, the last one now always wins. Turning push off also removes a
+  registration left by an earlier user of the device.
+  **Action:** none.
+- **`setPushConsent()` just before a change of user.** If the user signed out and someone else signed
+  in before the call finished, the choice could be recorded for the new user. It's now always recorded
+  for the user it was made for, or the call fails.
+  **Action:** none.
+- **Events tracked while `identify()` waits for `fetchUserToken`.** With someone already signed in, they
+  were recorded as that person's, even when the token was for someone else. They now belong to
+  whoever the token signs in. If the token can't be fetched, they wait for the next sign-in.
+  **Action:** none.
+- **Push links with capital letters in the scheme**, such as `Https://example.com`. Tapping the
+  notification opened the app instead of the link. The link now opens.
+  **Action:** none.
+
 ## 0.1.0 (2026-11-23)
 
 ### Changed (public API, before 1.0)

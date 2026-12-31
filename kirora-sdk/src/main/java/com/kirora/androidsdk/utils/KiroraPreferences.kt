@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.SharedPreferences
 import android.util.Base64
+import androidx.annotation.VisibleForTesting
 import com.kirora.androidsdk.push.PushDisplayConfig
 import com.kirora.androidsdk.push.PushTarget
 import org.json.JSONArray
@@ -66,12 +67,12 @@ internal data class PendingDetach(
     }
 
     companion object {
-        fun fromJson(o: JSONObject): PendingDetach? = try {
+        fun fromJson(json: JSONObject): PendingDetach? = try {
             PendingDetach(
-                installationId = o.getString("installationId"),
-                lastSeenAt = o.optNullableString("lastSeenAt"),
-                secret = o.getString("secret"),
-                giveUpAt = o.getLong("giveUpAt")
+                installationId = json.getString("installationId"),
+                lastSeenAt = json.optNullableString("lastSeenAt"),
+                secret = json.getString("secret"),
+                giveUpAt = json.getLong("giveUpAt")
             )
         } catch (_: Exception) {
             null
@@ -105,15 +106,15 @@ internal data class PushRegistration(
     companion object {
         fun fromJson(text: String?): PushRegistration? = try {
             text?.let {
-                val o = JSONObject(it)
+                val json = JSONObject(it)
                 PushRegistration(
-                    userSubject = o.getString("userSubject"),
-                    pushAppId = o.getString("pushAppId"),
-                    target = if (o.isNull("target")) null else o.getString("target"),
-                    permission = o.getString("permission"),
-                    details = o.getString("details"),
-                    at = o.getLong("at"),
-                    lastSeenAt = o.optNullableString("lastSeenAt")
+                    userSubject = json.getString("userSubject"),
+                    pushAppId = json.getString("pushAppId"),
+                    target = if (json.isNull("target")) null else json.getString("target"),
+                    permission = json.getString("permission"),
+                    details = json.getString("details"),
+                    at = json.getLong("at"),
+                    lastSeenAt = json.optNullableString("lastSeenAt")
                 )
             }
         } catch (_: Exception) {
@@ -333,6 +334,31 @@ internal class KiroraPreferences(context: Context, private val namespace: String
         prefs.edit().apply { if (until > 0) putLong(key, until) else remove(key) }.apply()
     }
 
+    /**
+     * Whose events a `logout()` still has to drop: a user, or those waiting from before sign-in (`PurgeTarget`).
+     * Saved as it's called, so the next start drops them if the process ends first.
+     */
+    fun getSignOutPurges(): List<String> = try {
+        val array = JSONArray(prefs.getString(KEY_SIGN_OUT_PURGES, null) ?: "[]")
+        (0 until array.length()).map { array.getString(it) }
+    } catch (_: Exception) {
+        emptyList()
+    }
+
+    fun addSignOutPurges(owners: List<String>) = synchronized(SIGN_OUT_PURGES_LOCK) { saveSignOutPurges(getSignOutPurges() + owners) }
+
+    /**
+     * [owner]'s events were dropped for one sign-out, or they signed in again. Never waits for the
+     * disk: the event queue would wait with it, and a `logout()` on the main thread for the lock.
+     */
+    fun removeSignOutPurge(owner: String) = synchronized(SIGN_OUT_PURGES_LOCK) {
+        val owed = getSignOutPurges()
+        if (owner in owed) saveSignOutPurges(owed - owner)
+    }
+
+    private fun saveSignOutPurges(owners: List<String>) =
+        putString(KEY_SIGN_OUT_PURGES, if (owners.isEmpty()) null else JSONArray(owners).toString())
+
     /** Deletions of stored [table] rows that failed and are still owed (see `PendingPurges`). */
     fun pendingPurges(table: String): String? = prefs.getString("$KEY_PENDING_PURGES$table", null)
 
@@ -391,6 +417,11 @@ internal class KiroraPreferences(context: Context, private val namespace: String
         const val KEY_LAST_APP_OPEN = "last_app_open"
         const val KEY_SERVER_HOLD = "server_hold_"
         const val KEY_PENDING_PURGES = "pending_purges_"
+        const val KEY_SIGN_OUT_PURGES = "sign_out_purges"
+
+        /** Shared, as one client may finish a sign-out while the one that replaced it begins another. */
+        private val SIGN_OUT_PURGES_LOCK = Any()
+
         const val KEY_LAST_APP_VERSION = "last_app_version"
         const val KEY_LAST_APP_BUILD = "last_app_build"
         const val KEY_IS_INSTALLED = "is_installed"
@@ -489,6 +520,7 @@ internal class GlobalPreferences(context: Context) {
         private var checked = false
 
         /** As in a new process: the restore check runs again. */
+        @VisibleForTesting
         internal fun resetForTesting() {
             checked = false
         }

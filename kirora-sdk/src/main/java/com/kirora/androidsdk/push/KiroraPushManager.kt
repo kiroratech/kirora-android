@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.kirora.androidsdk.Kirora
@@ -84,6 +85,16 @@ internal class KiroraPushManager(
     @Volatile
     private var failedFor: SignedInUser? = null
 
+    /** A registration sent to Kirora; without an answer, Kirora may or may not hold it. */
+    private class SentRegistration(val installationId: String) {
+        @Volatile
+        var isAnswered = false
+    }
+
+    /** The registration waiting for Kirora's answer, if any. */
+    @Volatile
+    private var registrationUnderWay: SentRegistration? = null
+
     @Volatile
     private var destroyed = false
 
@@ -96,7 +107,10 @@ internal class KiroraPushManager(
         /** Dropped for [secret] once Kirora refuses it (it expired while retrying, say). */
         @Volatile var token: String?,
         val installationId: String,
-        /** The last successful registration's, so a late retry can't undo a newer registration. */
+        /**
+         * The last successful registration's, so a late retry can't undo a newer registration. Null
+         * when Kirora never answered it: then dropped as soon as a new registration starts.
+         */
         val lastSeenAt: String?,
         val secret: String,
         val giveUpAt: Long
@@ -181,7 +195,12 @@ internal class KiroraPushManager(
     }
 
     private suspend fun registerAs(user: SignedInUser) {
-        if (destroyed || identity.user !== user || preferences.isPushDisabled()) return
+        if (destroyed || identity.user !== user) return
+        if (preferences.isPushDisabled()) {
+            // Turned off, but the call that did it was cut short.
+            if (preferences.getPushRegistration() != null) scope.launch { detachTurnedOff() }
+            return
+        }
         // Kirora refused their token and nothing can replace it but identify(): quietly not now.
         if (user.waitingForToken) return
         val details = registrationDetails()
@@ -204,8 +223,27 @@ internal class KiroraPushManager(
             KiroraLogger.e("Kirora's Android push app expects a ${app.targetKind}; this SDK registers through Firebase. Not registering.")
             return
         }
-        if (identity.user !== user) return
         val installationId = preferences.getDeviceId()
+        val sent = SentRegistration(installationId)
+        // Before the check below: a sign-out from here on sees either no registration or this one.
+        registrationUnderWay = sent
+        try {
+            // Signed out or turned off meanwhile.
+            if (identity.user !== user || preferences.isPushDisabled()) return
+            sendRegistration(user, sent, app, pushAppId, token, details)
+        } finally {
+            registrationUnderWay = null
+        }
+    }
+
+    private suspend fun sendRegistration(
+        user: SignedInUser, sent: SentRegistration, app: PushApp, pushAppId: String, token: String, details: RegistrationDetails
+    ) {
+        // They name no registration, so they would undo this one.
+        cleanups.filter { it.lastSeenAt == null }.forEach {
+            it.job?.cancel()
+            finish(it)
+        }
         val request = DeviceRegistrationRequest(
             pushAppId = pushAppId,
             permission = GRANTED,
@@ -217,7 +255,8 @@ internal class KiroraPushManager(
             locale = details.locale,
             timezone = details.timezone
         )
-        val response = authorized(user) { apiService.registerDevice(installationId, request, it) }
+        val response = authorized(user) { apiService.registerDevice(sent.installationId, request, it) }
+        sent.isAnswered = response.code() < 500
         if (!response.isSuccessful) throw response.toApiError()
         user.accepted()
         // Saved even if the user changed meanwhile: it records who Kirora now has.
@@ -227,7 +266,7 @@ internal class KiroraPushManager(
                 pushAppId = pushAppId,
                 target = token,
                 permission = GRANTED,
-                details = detailsKey,
+                details = details.key(),
                 at = clock(),
                 lastSeenAt = response.body()?.data?.lastSeenAt
             )
@@ -310,13 +349,13 @@ internal class KiroraPushManager(
     }
 
     private suspend fun fetchFcmToken(): String? {
-        val b = bridge
-        if (b == null) {
+        val pushBridge = bridge
+        if (pushBridge == null) {
             KiroraLogger.e("Push needs the android-sdk-push artifact; no push token available.")
             return null
         }
         return try {
-            if (targetKind == PushTarget.FIREBASE_INSTALLATION_ID) b.fetchInstallationId() else b.fetchToken()
+            if (targetKind == PushTarget.FIREBASE_INSTALLATION_ID) pushBridge.fetchInstallationId() else pushBridge.fetchToken()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
@@ -348,19 +387,36 @@ internal class KiroraPushManager(
     }
 
     /**
-     * The device's own push choice, kept for whoever signs in. Off detaches it from [user] (retried
-     * as a sign-out's detachment is); on registers again if permission is granted, never prompting.
+     * The device's own push choice, kept for whoever signs in: saved at once, then acted on after a
+     * sign-in under way. Off detaches the device (retried as a sign-out's detachment is); on
+     * registers again if permission is granted, never prompting. Finishes even if the caller is cancelled.
      */
-    suspend fun setEnabled(enabled: Boolean, user: SignedInUser?) {
-        if (enabled) {
-            preferences.setPushDisabled(false)
-            if (user != null && notificationsEnabled()) registerLogged(user)
-            return
-        }
-        preferences.setPushDisabled(true)
-        // With nobody signed in (after a relaunch, before identify()), by the device secret.
-        if (user != null) detach(user, deadline = null) else detachLastRegistration(deadline = null)
+    suspend fun setEnabled(enabled: Boolean) {
+        preferences.setPushDisabled(!enabled)
+        scope.launch {
+            identity.settled()
+            // The choice as it is now: a later call may have changed it.
+            if (preferences.isPushDisabled()) {
+                detachTurnedOff()
+            } else {
+                identity.user?.takeIf { notificationsEnabled() }?.let { registerLogged(it) }
+            }
+        }.join()
     }
+
+    /**
+     * Detaches the device's registration, whoever it was made for, if push is still turned off: with
+     * the signed-in user's token if it's theirs, or else by the device secret.
+     */
+    private suspend fun detachTurnedOff() = detachCaptured(deadline = null) {
+        val last = preferences.getPushRegistration()
+        if (last == null || !preferences.isPushDisabled()) return@detachCaptured null
+        capture(identity.user?.takeIf { it.subject == last.userSubject }?.tokenToDetach, last)
+    }
+
+    /** A token Kirora already refused would only be refused again: null, for the device secret. */
+    private val SignedInUser.tokenToDetach: String?
+        get() = if (waitingForToken) null else token
 
     /**
      * The token in this device's current registration for [user]; null before sign-in, while push
@@ -379,6 +435,7 @@ internal class KiroraPushManager(
         return if (last.userSubject == subject && last.permission == GRANTED) last.pushAppId else null
     }
 
+    @VisibleForTesting
     internal val pendingCleanups: Int
         get() = cleanups.size
 
@@ -410,11 +467,24 @@ internal class KiroraPushManager(
 
     private suspend fun detachCaptured(deadline: Long?, capture: () -> Cleanup?) {
         if (!pushEnabled) return
+        // Saved before waiting for it: if the process ends first, the next start detaches what it left.
+        val sentRegistration = registrationUnderWay
+        val unansweredCleanup = sentRegistration?.let { Cleanup(null, it.installationId, null, preferences.getDeviceSecret(), clock() + CLEANUP_GIVE_UP_MS) }
+        unansweredCleanup?.let { preferences.updatePendingDetach(it.persisted, add = true) }
         // Not cancelled with the caller: behind a registration still under way (a token refresh,
         // say), it must still detach what that registration leaves, whenever it finishes.
         val work = scope.launch {
             operations.withLock {
-                val cleanup = capture() ?: return@withLock
+                val cleanup = if (unansweredCleanup != null && !sentRegistration.isAnswered) {
+                    // Naming the registration before it would leave this one, if Kirora has it.
+                    cleanups.add(unansweredCleanup)
+                    preferences.setPushRegistration(null)
+                    unansweredCleanup
+                } else {
+                    val captured = capture()
+                    unansweredCleanup?.let { preferences.updatePendingDetach(it.persisted, add = false) }
+                    captured ?: return@withLock
+                }
                 val remaining = deadline?.let { it - clock() }
                 if (remaining == null || remaining <= 0) {
                     // Nobody is waiting any more: a background attempt, retried as usual.
@@ -439,8 +509,7 @@ internal class KiroraPushManager(
         val last = preferences.getPushRegistration()
         // Registered for someone else since: not this user's to detach.
         if (last == null || last.userSubject != user.subject) return null
-        // A token Kirora already refused would only be refused again: straight to the device secret.
-        return capture(if (user.waitingForToken) null else user.token, last)
+        return capture(user.tokenToDetach, last)
     }
 
     private fun capture(token: String?, last: PushRegistration): Cleanup {
@@ -462,10 +531,11 @@ internal class KiroraPushManager(
 
     /**
      * Resumes the detachments a previous process left unfinished, with their device secrets, within
-     * the 24 hours from each sign-out.
+     * the 24 hours from each sign-out, and makes the one it was closed before starting, if push was turned off.
      */
     fun resumePendingDetaches() {
         if (!pushEnabled) return
+        if (preferences.isPushDisabled() && preferences.getPushRegistration() != null) scope.launch { detachTurnedOff() }
         val now = clock()
         preferences.getPendingDetaches().forEach { pending ->
             if (cleanups.any { it.persisted.sameAs(pending) }) return@forEach
@@ -485,7 +555,8 @@ internal class KiroraPushManager(
         val error: KiroraApiError? = try {
             val response = apiService.deleteDevice(cleanup.installationId, cleanup.lastSeenAt, cleanup.authorization)
             when {
-                response.isSuccessful -> null
+                // Kirora's only success. Another, such as a proxy's 200 page, isn't Kirora's answer.
+                response.code() == 204 -> null
                 // The user registered this device again since: that registration stays, and Kirora
                 // detached only the older ones. Nothing left to retry.
                 response.code() == 409 -> {
@@ -511,8 +582,9 @@ internal class KiroraPushManager(
             KiroraLogger.d("Detached this device from the signed-out user.")
             return
         }
-        // A network error (status 0), 429 or 5xx is worth repeating; 401, 403, 404 or any other refusal is not.
-        if (error.status != 0 && !error.retryable) {
+        // A network error (status 0), 429 or 5xx is worth repeating, and so is any other answer
+        // without Kirora's own code: a Wi-Fi sign-in page or a proxy gave it. Kirora's own refusal is final.
+        if (error.status != 0 && !error.retryable && error.code != null) {
             finish(cleanup)
             KiroraLogger.e("Couldn't detach this device from the signed-out user: HTTP ${error.status}")
             return
@@ -555,8 +627,8 @@ internal class KiroraPushManager(
             permissionAnswered(PushPermission.GRANTED, callback)
             return
         }
-        val b = bridge
-        if (b == null) {
+        val pushBridge = bridge
+        if (pushBridge == null) {
             KiroraLogger.e("Push needs the android-sdk-push artifact; permission request unsupported.")
             callback(PushPermission.UNSUPPORTED)
             return
@@ -566,7 +638,7 @@ internal class KiroraPushManager(
             permissionAnswered(PushPermission.DENIED, callback)
             return
         }
-        b.requestNotificationPermission(caller) { granted ->
+        pushBridge.requestNotificationPermission(caller) { granted ->
             when (granted) {
                 true -> permissionAnswered(if (notificationsEnabled()) PushPermission.GRANTED else PushPermission.DENIED, callback)
                 false -> permissionAnswered(PushPermission.DENIED, callback)
@@ -675,9 +747,9 @@ internal fun parseButtonsJson(jsonStr: String): List<KiroraNotificationButton> {
         val list = mutableListOf<KiroraNotificationButton>()
         val array = com.google.gson.JsonParser.parseString(jsonStr).asJsonArray
         for (element in array) {
-            val obj = element.asJsonObject
-            val title = obj.get("title")?.asString ?: continue
-            val url = obj.get("url")?.asString ?: continue
+            val buttonJson = element.asJsonObject
+            val title = buttonJson.get("title")?.asString ?: continue
+            val url = buttonJson.get("url")?.asString ?: continue
             // Buttons open web pages: https only.
             if (!url.startsWith("https://", ignoreCase = true)) continue
             list.add(KiroraNotificationButton(title, url))

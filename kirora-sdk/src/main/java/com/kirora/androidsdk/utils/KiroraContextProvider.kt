@@ -71,12 +71,12 @@ internal class KiroraContextProvider(
     }
 
     private fun readApp(): AppInfo = try {
-        val pm = context.packageManager
-        val info = pm.getPackageInfo(context.packageName, 0)
+        val packageManager = context.packageManager
+        val info = packageManager.getPackageInfo(context.packageName, 0)
         @Suppress("DEPRECATION")
         val build = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode.toString() else info.versionCode.toString()
         AppInfo(
-            name = context.applicationInfo.loadLabel(pm).toString(),
+            name = context.applicationInfo.loadLabel(packageManager).toString(),
             version = info.versionName.orEmpty(),
             build = build,
             namespace = context.packageName

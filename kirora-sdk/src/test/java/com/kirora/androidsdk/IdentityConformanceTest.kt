@@ -6,8 +6,13 @@ import com.kirora.androidsdk.model.KiroraPushOptions
 import com.kirora.androidsdk.model.UserTokenError
 import com.kirora.androidsdk.net.FakeKiroraApiService
 import com.kirora.androidsdk.utils.GlobalPreferences
+import com.kirora.androidsdk.utils.JwtClaims
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -44,7 +49,7 @@ internal class IdentityConformanceTest : KiroraTestBase() {
     @Test
     fun aDirectSwitchNeverSendsTheFirstUsersEventsAsTheSecond() = runBlocking {
         val kirora = start()
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(503) }
         kirora.track("A's")
         kirora.waitQueued(1)
@@ -70,7 +75,7 @@ internal class IdentityConformanceTest : KiroraTestBase() {
     @Test
     fun aRestartRestoresOwnedEventsWithoutSendingThemAsAnotherUser() = runBlocking {
         val first = start()
-        first.identify(tokenA)
+        first.identifyAndFlush(tokenA)
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(503) }
         first.track("A's")
         first.waitQueued(1)
@@ -105,7 +110,7 @@ internal class IdentityConformanceTest : KiroraTestBase() {
     fun logoutSendsAndDetachesWithTheOutgoingTokenThenDropsWhatIsLeft() = runBlocking {
         GlobalPreferences(context).setPushToken("fcm-1")
         val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, push = KiroraPushOptions()))
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         assertEquals(1, fake.deviceRegistrations.size)
         kirora.track("Sent at logout")
         kirora.waitQueued(1)
@@ -123,7 +128,7 @@ internal class IdentityConformanceTest : KiroraTestBase() {
     @Test
     fun logoutStaysWithinItsDeadlineWhenTheFlushHangs() = runBlocking {
         val kirora = start()
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         fake.batchResponder = { request, _ ->
             delay(60_000)
             FakeKiroraApiService.accepted(request)
@@ -241,6 +246,137 @@ internal class IdentityConformanceTest : KiroraTestBase() {
         assertTrue(fake.batchAuthorizations.all { it == "Bearer $tokenB" })
     }
 
+    /** user-a signed in, and an identify() waiting for [token]; what [during] tracks belongs to whoever it signs in. */
+    private suspend fun whileAnotherSignInWaits(token: CompletableDeferred<String>, during: suspend (Kirora, identifying: Job) -> Unit) = coroutineScope {
+        val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, fetchUserToken = { token.await() }))
+        kirora.identify(tokenA)
+        // Nothing is sent, so every event stays to be looked at.
+        fake.batchResponder = { _, _ -> throw java.io.IOException("offline") }
+        kirora.track("Before")
+        kirora.waitQueued(1)
+        val identifying = launch { runCatching { kirora.identify() } }
+        waitUntil(message = "sign-in under way") { kirora.identity.signInUnderWay }
+        during(kirora, identifying)
+        identifying.join()
+    }
+
+    private suspend fun Kirora.eventsOf(token: String): List<String> =
+        databaseForTesting!!.eventDao().oldestFor(JwtClaims.subject(token)!!, 10).map { it.name }
+
+    @Test
+    fun eventsTrackedWhileATokenIsFetchedBelongToWhoeverItSignsIn() = runBlocking {
+        val token = CompletableDeferred<String>()
+        whileAnotherSignInWaits(token) { kirora, identifying ->
+            kirora.track("While waiting")
+            kirora.waitWaiting("While waiting")
+            token.complete(tokenB)
+            identifying.join()
+            kirora.track("After")
+            waitUntil(message = "stored") { kirora.eventsOf(tokenB).size == 2 }
+            assertEquals(listOf("Before"), kirora.eventsOf(tokenA))
+            assertEquals(listOf("While waiting", "After"), kirora.eventsOf(tokenB))
+        }
+    }
+
+    @Test
+    fun eventsTrackedWhileAFetchFailsWaitForTheNextSignInAndLaterOnesAreTheSignedInUsers() = runBlocking {
+        val token = CompletableDeferred<String>()
+        whileAnotherSignInWaits(token) { kirora, identifying ->
+            kirora.track("While waiting")
+            kirora.waitWaiting("While waiting")
+            token.completeExceptionally(IllegalStateException("no network"))
+            identifying.join()
+            kirora.track("After the failure")
+            waitUntil(message = "stored") { kirora.eventsOf(tokenA).size == 2 }
+            assertEquals(listOf("Before", "After the failure"), kirora.eventsOf(tokenA))
+            assertEquals(listOf("While waiting"), kirora.waiting())
+            kirora.identify(tokenB)
+            assertEquals(listOf("While waiting"), kirora.eventsOf(tokenB))
+        }
+    }
+
+    @Test
+    fun identifyWithATokenEndsTheWaitOfAnEarlierFetch() = runBlocking {
+        val token = CompletableDeferred<String>()
+        whileAnotherSignInWaits(token) { kirora, _ ->
+            kirora.track("While waiting")
+            kirora.waitWaiting("While waiting")
+            kirora.identify(tokenB)
+            kirora.track("After")
+            waitUntil(message = "stored") { kirora.eventsOf(tokenB).size == 2 }
+            token.complete(tokenA)
+        }
+    }
+
+    @Test
+    fun logoutDropsEventsTrackedWhileATokenIsFetched() = runBlocking {
+        val token = CompletableDeferred<String>()
+        whileAnotherSignInWaits(token) { kirora, _ ->
+            kirora.track("While waiting")
+            kirora.waitWaiting("While waiting")
+            kirora.logout()
+            kirora.waitQueued(0)
+            token.complete(tokenB)
+        }
+    }
+
+    @Test
+    fun anEarlierSignInDoesNotAdoptWhatWaitsForALaterOne() = runBlocking {
+        val token = CompletableDeferred<String>()
+        val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, fetchUserToken = { token.await() }))
+        fake.batchResponder = { _, _ -> throw java.io.IOException("offline") }
+        // user-a is signed in, but their adoption hasn't run yet.
+        val release = java.util.concurrent.CountDownLatch(1)
+        Kirora.holdQueueForTesting(release)
+        kirora.track("Before")
+        val first = launch { kirora.identify(tokenA) }
+        waitUntil(message = "signed in") { kirora.isIdentified }
+        val second = launch { kirora.identify() }
+        waitUntil(message = "the later one under way") { kirora.identity.eventOwner == null }
+        kirora.track("While waiting")
+        release.countDown()
+        first.join()
+        kirora.waitWaiting("While waiting")
+        assertEquals(listOf("Before"), kirora.eventsOf(tokenA))
+        token.complete(tokenB)
+        second.join()
+        assertEquals(listOf("While waiting"), kirora.eventsOf(tokenB))
+    }
+
+    @Test
+    fun aVisitBegunWhileATokenIsFetchedIsTheSignedInUsers() = runBlocking {
+        val token = CompletableDeferred<String>()
+        val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = true, trackAppLifecycle = false, fetchUserToken = { token.await() }))
+        fake.batchResponder = { _, _ -> throw java.io.IOException("offline") }
+        kirora.identify(tokenA)
+        kirora.sessionManager!!.reset() // over, as after 30 minutes away
+        val identifying = launch { runCatching { kirora.identify() } }
+        waitUntil(message = "sign-in under way") { kirora.identity.signInUnderWay }
+        kirora.track("While waiting")
+        kirora.waitWaiting("While waiting")
+        val waiting = kirora.databaseForTesting!!.eventDao().unowned().single { it.name == "While waiting" }
+        assertEquals(JwtClaims.subject(tokenA), waiting.visitOwner)
+        assertEquals(JwtClaims.subject(tokenA), kirora.sessionManager!!.currentOwner)
+        token.completeExceptionally(IllegalStateException("no network"))
+        identifying.join()
+    }
+
+    @Test
+    fun anIdentifyALaterOneReplacedNeverFails() = runBlocking {
+        val tokens = listOf(CompletableDeferred<String>(), CompletableDeferred())
+        val fetches = AtomicInteger()
+        val kirora = start(KiroraOptions(clientKey = "kirora_pk_test", trackSessions = false, fetchUserToken = { tokens[fetches.getAndIncrement()].await() }))
+        val first = async { runCatching { kirora.identify() } }
+        waitUntil(message = "the first fetch") { fetches.get() == 1 }
+        val second = async { runCatching { kirora.identify() } }
+        waitUntil(message = "the second fetch") { fetches.get() == 2 }
+        tokens[0].completeExceptionally(IllegalStateException("no network"))
+        assertTrue("replaced", first.await().isSuccess)
+        assertFalse(kirora.isIdentified)
+        tokens[1].completeExceptionally(IllegalStateException("no network"))
+        assertTrue("the latest still throws", second.await().exceptionOrNull() is UserTokenError)
+    }
+
     @Test
     fun aReplacementInstanceKeepsTheSignedInUser() = runBlocking {
         val first = start()
@@ -253,7 +389,7 @@ internal class IdentityConformanceTest : KiroraTestBase() {
     @Test
     fun identifyingTheSameUserAgainMidSendPostsEachEventOnce() = runBlocking {
         val kirora = start()
-        kirora.identify(tokenA)
+        kirora.identifyAndFlush(tokenA)
         val release = CompletableDeferred<Unit>()
         fake.batchResponder = { request, _ ->
             if (fake.batchRequests.size == 1) release.await()

@@ -300,7 +300,7 @@ internal class KnownRisksTest : KiroraTestBase() {
     fun aRetryAfterOutlivesARestart() = runBlocking {
         var now = System.currentTimeMillis()
         val first = start(clock = { now })
-        first.identify(jwt("user-a"))
+        first.identifyAndFlush(jwt("user-a"))
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(429, "RATE_LIMITED", retryAfterSeconds = 3_600) }
         first.track("Held")
         first.waitQueued(1)

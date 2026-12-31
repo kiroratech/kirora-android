@@ -27,12 +27,18 @@ import retrofit2.Response
 @Config(sdk = [34])
 internal class SdkGapsTest : KiroraTestBase() {
 
+    /**
+     * One attempt, whichever comes first: this one or the one that signing in starts in the
+     * background. The second waits out the first's backoff, which the app's own `flush()` would skip.
+     */
+    private suspend fun Kirora.sendOnce() = batchManager!!.flush()
+
     private suspend fun assertKeptAfter(answer: () -> Response<JsonElement>) {
         val kirora = signedIn()
         fake.batchResponder = { _, _ -> answer() }
         listOf("One", "Two", "Three").forEach { kirora.track(it) }
         kirora.waitQueued(3)
-        kirora.flush()
+        kirora.sendOnce()
         delay(100)
         // One request, not split, nothing dropped, and backing off rather than sending again.
         assertEquals(1, fake.batchRequests.size)
@@ -139,7 +145,7 @@ internal class SdkGapsTest : KiroraTestBase() {
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(401, "UNAUTHORIZED") }
         kirora.track("E1")
         kirora.waitQueued(1)
-        kirora.flush()
+        kirora.sendOnce()
         assertEquals(1, fake.batchRequests.size)
 
         // The 30-second timer or 20 queued events: no new request with the refused token.
@@ -160,7 +166,7 @@ internal class SdkGapsTest : KiroraTestBase() {
         val oldToken = jwt("user-a", nonce = "old")
         val newToken = jwt("user-a", nonce = "new")
         val kirora = start()
-        kirora.identify(oldToken)
+        kirora.identifyAndFlush(oldToken)
         val gate = CompletableDeferred<Unit>()
         fake.batchResponder = { request, authorization ->
             if (authorization == "Bearer $oldToken") {
@@ -188,7 +194,7 @@ internal class SdkGapsTest : KiroraTestBase() {
         fake.batchResponder = { _, _ -> FakeKiroraApiService.error(401, "UNAUTHORIZED") }
         kirora.track("E1")
         kirora.waitQueued(1)
-        kirora.flush()
+        kirora.sendOnce()
         assertEquals(1, fake.batchRequests.size)
 
         // The new token's first attempt meets a 503 with no Retry-After.

@@ -21,6 +21,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.kirora.androidsdk.ui.KiroraPlacement
 import io.kirora.demo.DemoStore
 
 @Composable
@@ -40,6 +41,8 @@ fun EventsScreen(store: DemoStore, modifier: Modifier = Modifier) {
         contentPadding = androidx.compose.foundation.layout.PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // A message the dashboard sends to the "events-top" placement shows here, in the list.
+        item { KiroraPlacement("events-top", Modifier.fillMaxWidth()) }
         item {
             Section("Track an event") {
                 Text(

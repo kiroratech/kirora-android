@@ -19,5 +19,8 @@ public class KiroraApiError(
 ) : KiroraError(message) {
     /** True for 408, 425, 429 and 5xx: the same call may succeed later. */
     public val retryable: Boolean
-        get() = status == 408 || status == 425 || status == 429 || status >= 500
+        get() = isRetryableStatus(status)
 }
+
+/** 408, 425, 429 and 5xx: the same call may succeed later. */
+internal fun isRetryableStatus(status: Int): Boolean = status == 408 || status == 425 || status == 429 || status >= 500

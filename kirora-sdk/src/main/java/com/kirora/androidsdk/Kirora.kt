@@ -1,8 +1,11 @@
 package com.kirora.androidsdk
 
+import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
 import android.os.SystemClock
+import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -11,12 +14,26 @@ import com.kirora.androidsdk.db.EventEntity
 import com.kirora.androidsdk.db.KiroraDatabase
 import com.kirora.androidsdk.identity.Identity
 import com.kirora.androidsdk.identity.SignedInUser
+import com.kirora.androidsdk.inapp.Allowed
+import com.kirora.androidsdk.inapp.InAppCalls
+import com.kirora.androidsdk.inapp.InAppLeftovers
+import com.kirora.androidsdk.inapp.InAppManager
+import com.kirora.androidsdk.inapp.InAppSession
+import com.kirora.androidsdk.inapp.ui.InAppScreens
+import com.kirora.androidsdk.inapp.ui.ScreensClient
 import com.kirora.androidsdk.model.AuthFailureReason
 import com.kirora.androidsdk.model.BeforeSendEvent
 import com.kirora.androidsdk.model.EventDropReason
 import com.kirora.androidsdk.model.KiroraApiError
+import com.kirora.androidsdk.model.KiroraColorScheme
 import com.kirora.androidsdk.model.KiroraContext
 import com.kirora.androidsdk.model.KiroraError
+import com.kirora.androidsdk.model.KiroraInAppAction
+import com.kirora.androidsdk.model.KiroraInAppEvent
+import com.kirora.androidsdk.model.KiroraInboxButtonType
+import com.kirora.androidsdk.model.KiroraInboxMessage
+import com.kirora.androidsdk.model.KiroraInboxState
+import com.kirora.androidsdk.model.KiroraInboxTheme
 import com.kirora.androidsdk.model.KiroraOptions
 import com.kirora.androidsdk.model.KiroraState
 import com.kirora.androidsdk.model.PushPermission
@@ -40,6 +57,8 @@ import com.kirora.androidsdk.push.PushDisplayConfig
 import com.kirora.androidsdk.push.PushListeners
 import com.kirora.androidsdk.push.PushTarget
 import com.kirora.androidsdk.session.SessionManager
+import com.kirora.androidsdk.ui.ResumedActivity
+import com.kirora.androidsdk.ui.activity
 import com.kirora.androidsdk.utils.AppLifecycle
 import com.kirora.androidsdk.utils.GlobalPreferences
 import com.kirora.androidsdk.utils.JsonSnapshot
@@ -47,10 +66,13 @@ import com.kirora.androidsdk.utils.KiroraContextProvider
 import com.kirora.androidsdk.utils.KiroraLogger
 import com.kirora.androidsdk.utils.KiroraNamespace
 import com.kirora.androidsdk.utils.KiroraPreferences
+import com.kirora.androidsdk.db.PurgeTarget
 import com.kirora.androidsdk.utils.NotJsonError
 import com.kirora.androidsdk.utils.RegistrationDetails
 import com.kirora.androidsdk.utils.SdkInfo
+import com.kirora.androidsdk.utils.askWrapper
 import com.kirora.androidsdk.utils.toApiError
+import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -167,6 +189,9 @@ public class Kirora internal constructor(
     @Volatile
     private var networkMonitor: KiroraNetworkMonitor? = null
 
+    /** With in-app off in this app: what it saved while it was on. */
+    private var inAppLeftovers: InAppLeftovers? = null
+
     internal val identity = Identity(options.fetchUserToken, environment.clock)
 
     /** Events a sign-in adopted, given back if Kirora refuses that user's token before accepting it once. */
@@ -191,8 +216,8 @@ public class Kirora internal constructor(
     /** Whether tracking was allowed just before each answer: early events tracked before it keep that. */
     private val allowedBeforeAnswer = ConcurrentHashMap<Int, Boolean>()
 
-    /** Set on the queue's thread during [captureOnQueue]: the writes it gives rise to, in order. Before `init`, which may use it. */
-    private val nestedWrites = ThreadLocal<MutableList<suspend (locked: Boolean) -> Unit>?>()
+    /** Set during [captureOnQueue] and [inQueuePlace], on their thread: the writes they give rise to, in order. Before `init`, which may use it. */
+    private val captureWrites = ThreadLocal<MutableList<suspend () -> Unit>?>()
 
     /** The moment of the call being captured on the queue's thread, or null for now. Before `init`, which may use it. */
     private val callMoment = ThreadLocal<CallMoment?>()
@@ -211,11 +236,16 @@ public class Kirora internal constructor(
     @Volatile
     private var foregroundRefresh: Job? = null
 
-
     private val scope = CoroutineScope(SupervisorJob() + environment.io)
 
     /** For the callback forms: still runs after [destroy], so every callback is answered. */
     private val callbackScope = CoroutineScope(SupervisorJob() + environment.io)
+
+    /** The in-app and inbox methods. Before `init`, which starts work that uses it. */
+    private val inAppCalls = InAppCalls(identity, scope, callbackScope) { setupError }
+
+    /** In-app messages and the inbox; null when the app turned them off (`inApp`). */
+    internal val inApp: InAppManager? get() = inAppCalls.manager
 
     private val readiness = CompletableDeferred<Unit>()
 
@@ -292,6 +322,7 @@ public class Kirora internal constructor(
     private val dropped = AtomicLong()
 
     /** Events Kirora has given up on since this instance started, whatever the reason. */
+    @VisibleForTesting
     internal val droppedEventCount: Long
         get() = dropped.get()
 
@@ -379,6 +410,9 @@ public class Kirora internal constructor(
             PendingPurges({ prefs.pendingPurges("events") }, { prefs.setPendingPurges("events", it) }, PURGE_RETRY_MS)
         )
         store = queue
+        // Ahead of any sign-in's adoption, on the queue: the disk isn't read on the caller's thread.
+        // Not a user carried over, who signed in again since.
+        queueWrites.launchInQueue { prefs.getSignOutPurges().filter { it != carriedUser?.subject }.forEach { dropForSignOut(it) } }
 
         val api = environment.apiService ?: KiroraApiClient.create(
             baseUrl = this.options.apiUrl,
@@ -387,7 +421,7 @@ public class Kirora internal constructor(
         )
         apiService = api
 
-        val batchMgr = KiroraBatchManager(
+        val newBatchManager = KiroraBatchManager(
             store = queue,
             apiService = api,
             scope = scope,
@@ -399,9 +433,9 @@ public class Kirora internal constructor(
             serverHold = ServerHold.stored(prefs, "events"),
             clock = environment.clock
         )
-        batchManager = batchMgr
+        batchManager = newBatchManager
 
-        val pushMgr = KiroraPushManager(
+        val newPushManager = KiroraPushManager(
             context = app,
             preferences = prefs,
             global = globalPrefs,
@@ -416,7 +450,7 @@ public class Kirora internal constructor(
             onAuthFailure = ::reportAuthFailure,
             clock = environment.clock
         )
-        pushManager = pushMgr
+        pushManager = newPushManager
 
         val opens = KiroraAppOpenReporter(
             daoProvider = { db.value?.appOpenDao() },
@@ -424,7 +458,7 @@ public class Kirora internal constructor(
             apiService = { apiService },
             scope = scope,
             identity = identity,
-            registeredPushAppId = pushMgr::registeredPushAppId,
+            registeredPushAppId = newPushManager::registeredPushAppId,
             trackingAllowed = ::trackingAllowed,
             onAuthFailure = ::reportAuthFailure,
             persistSpacing = this.options.trackSessions,
@@ -442,7 +476,8 @@ public class Kirora internal constructor(
             appVersion = appInfo.version.ifBlank { "unknown" },
             appBuild = appInfo.build.ifBlank { "unknown" },
             trackEvent = { name, properties -> track(name, properties) },
-            owner = ::currentOwner,
+            // Also while another sign-in waits for its token: the visit is theirs until it answers.
+            owner = { currentUser()?.subject },
             onBackground = { scope.launch { runFlush() } },
             onForeground = ::checkTokenExpiry,
             onAppOpen = { opens.onAppOpen(currentUser()) },
@@ -452,15 +487,48 @@ public class Kirora internal constructor(
             whenStartedUp = ::inVisitOrder
         )
 
+        val inAppOptions = this.options.inApp
+        val newInAppManager = if (!inAppOptions.enabled) null else InAppManager(
+            directory = InAppManager.directory(app, namespace),
+            api = { apiService },
+            identity = identity,
+            scope = scope,
+            io = environment.io,
+            clock = environment.clock,
+            trackingAllowed = ::trackingAllowed,
+            onAuthFailure = ::reportAuthFailure,
+            processLifecycle = { processLifecycle() },
+            startPaused = inAppOptions.startPaused,
+            appVersion = { provider.app.version.ifBlank { null } },
+            timing = environment.inAppTiming,
+            allowed = { Allowed(html = this.options.allowCustomHtml, push = this.options.push != null) },
+            signal = inAppCalls::signal,
+            inboxChanged = inAppCalls::inboxChanged
+        )
+        if (newInAppManager != null) {
+            val application = app as? Application
+            if (application == null) {
+                KiroraLogger.w("In-app messages need the app's Application context, so none will show")
+            } else {
+                newInAppManager.presenter = InAppScreens(application, screensClient(newInAppManager), { processLifecycle() }, context.activity() ?: ResumedActivity.get())
+            }
+            inAppCalls.start(newInAppManager, this.options.inboxTheme, this.options.colorScheme, this.options.language, keepsUser = carriedUser != null)
+        } else {
+            // Off in this app now: an earlier version or build may have saved a user's messages here.
+            inAppLeftovers = InAppLeftovers(InAppManager.directory(app, namespace), identity, scope, environment.io, ::trackingAllowed, environment.clock)
+                .apply { clean() }
+        }
+
         val apiUrl = this.options.apiUrl
         val pushOptions = this.options.push
-        val netMon = KiroraNetworkMonitor(app) {
-            batchMgr.onNetworkAvailable()
+        val newNetworkMonitor = KiroraNetworkMonitor(app) {
+            newBatchManager.onNetworkAvailable()
             opens.onNetworkAvailable()
-            pushMgr.onNetworkAvailable()
+            newPushManager.onNetworkAvailable()
+            newInAppManager?.networkAvailable()
         }
-        netMon.start()
-        networkMonitor = netMon
+        newNetworkMonitor.start()
+        networkMonitor = newNetworkMonitor
 
         isInitialized = true
         // Off the caller's thread (often the main one, in Application.onCreate): everything read
@@ -474,7 +542,7 @@ public class Kirora internal constructor(
                 val answers = consentAnswers.get()
                 if (consentRefused()) forgetTracking { consentAnswers.get() == answers }
                 // On the queue, in turn with events tracked before it: its `Session Started` comes first.
-                withContext(queueWork) { captureOnQueue { sessionManager?.ensureBegun() } }
+                inQueue { captureOnQueue { sessionManager?.ensureBegun() } }
                 if (pushOptions != null) {
                     // Kept on the device so a push can be drawn, and a tap reported, before the app sets Kirora up.
                     val display = PushDisplayConfig.of(pushOptions)
@@ -484,7 +552,7 @@ public class Kirora internal constructor(
                 globalPrefs.saveApiUrl(apiUrl)
                 opens.forgetUnusedSpacing()
                 // Sign-outs a previous process couldn't finish detaching.
-                pushMgr.resumePendingDetaches()
+                newPushManager.resumePendingDetaches()
             } catch (e: Exception) {
                 KiroraLogger.e("Kirora startup work failed", e)
             } finally {
@@ -494,6 +562,7 @@ public class Kirora internal constructor(
         // Watches the app's lifecycle, after the reads above are under way: a start already in
         // progress is replayed at once, on this thread.
         sessionManager?.start()
+        newInAppManager?.start()
         if (carriedUser != null) {
             identity.restore(carriedUser)
             scope.launch {
@@ -530,7 +599,11 @@ public class Kirora internal constructor(
             return
         }
         if (token != null && token.isBlank()) throw UserTokenError("identify() takes a user token, or nothing to use fetchUserToken")
-        identity.signIn(token) { previous, user -> afterSignIn(previous, user) }
+        identity.signIn(
+            token,
+            // What waits so far is still the signed-in user's, whoever the token turns out to name.
+            onAwaitingToken = { current -> if (current.isAwaitingAdoption) scope.launchInQueue { adoptWaiting(current) } }
+        ) { previous, user -> afterSignIn(previous, user) }
     }
 
     /**
@@ -571,6 +644,11 @@ public class Kirora internal constructor(
         }
     }
 
+    /** The upload the latest sign-in started, for tests that count what waits. */
+    @VisibleForTesting
+    @Volatile
+    internal var signInFlush: Job? = null
+
     private suspend fun signInSteps(previous: SignedInUser?, user: SignedInUser) {
         // Superseded already (another identify(), or a sign-out): nothing here is this user's to change.
         if (identity.user !== user) return
@@ -585,24 +663,15 @@ public class Kirora internal constructor(
             }
         }
         scheduleTokenRefresh(user)
-        val queue = store
-        if (queue != null) {
-            try {
-                // On the queue's own dispatcher: everything tracked before this sign-in is stored first.
-                inQueue {
-                    if (identity.user !== user) return@inQueue
-                    val keys = queue.adopt(user.subject)
-                    adoption = if (keys.isNotEmpty() && !user.confirmed) user to keys else null
-                    queue.clearUnnamedExcept(user.subject)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                KiroraLogger.e("Couldn't adopt the events tracked before sign-in", e)
-            }
-        }
+        // Its stream opens now, if the app is in the foreground; another user's session ends first.
+        inApp?.signedIn(user)
+        identity.nowApplied(user)
+        // On the queue's own dispatcher: everything tracked before this sign-in is stored first. With a
+        // later sign-in waiting for its token, what waits now may be for whoever that signs in: its
+        // start queued this user's adoption.
+        inQueue { if (identity.eventOwner == user.subject) adoptWaiting(user) }
         if (identity.user !== user) return
-        scope.launch { runFlush() }
+        signInFlush = scope.launch { runFlush() }
         // Only a token problem reaches the caller, after the rest of the sign-in has run.
         var tokenProblem: Exception? = null
         try {
@@ -619,6 +688,24 @@ public class Kirora internal constructor(
         appOpens?.onSignedIn(user)
         tokenProblem?.let { throw it }
         KiroraLogger.d("User identified.")
+    }
+
+    /** On the queue, once per sign-in: the events waiting from before it become [user]'s. */
+    private suspend fun adoptWaiting(user: SignedInUser) {
+        val queue = store ?: return
+        if (identity.user !== user || !user.isAwaitingAdoption) return
+        user.isAwaitingAdoption = false
+        try {
+            // Theirs to send again, whatever an earlier sign-out left to drop.
+            preferences?.removeSignOutPurge(user.subject)
+            val keys = queue.adopt(user.subject)
+            adoption = if (keys.isNotEmpty() && !user.confirmed) user to keys else null
+            queue.clearUnnamedExcept(user.subject)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            KiroraLogger.e("Couldn't adopt the events tracked before sign-in", e)
+        }
     }
 
     /** A sign-in whose token Kirora never accepted gives back the events it adopted. */
@@ -656,15 +743,20 @@ public class Kirora internal constructor(
         // signed out with them, so they go as if it had landed.
         val ended = identity.end()
         val user = ended.user
+        // With nobody signed in, only the waiting events that continued a signed-in user's visit.
+        val waiting = if (user != null || ended.abandonedSignIn) PurgeTarget.UNOWNED else PurgeTarget.UNOWNED_ON_SIGNED_IN_VISITS
+        preferences?.addSignOutPurges(listOfNotNull(waiting, user?.subject))
+        val inAppSession = inApp?.session
         // Before anything waits: a sign-in made meanwhile must not have its state cleared by this one.
-        if (user != null) signOutLocally(user)
+        if (user != null) signOutLocally(user) else inApp?.signedOutWithNobody()
+        inAppLeftovers?.signedOut()
         try {
             // Side by side, each started at once ([now]): the drop takes its place in the queue ahead
             // of any later sign-in's adoption, and the detachment is captured (and kept on the device)
             // without waiting behind the queue, so a destroy() or the process ending can't lose it.
             coroutineScope {
                 fun now(block: suspend () -> Unit) = launch(start = CoroutineStart.UNDISPATCHED) { block() }
-                now { dropWaitingFromBeforeSignIn(signedIn = user != null || ended.abandonedSignIn) }
+                now { dropWaitingFromBeforeSignIn(waiting) }
                 if (user == null) {
                     // Nobody signed in (a relaunch, before identify()): the last registration goes by its device secret.
                     now { pushManager?.detachLastRegistration(deadline) }
@@ -674,10 +766,17 @@ public class Kirora internal constructor(
                     // With the outgoing user's token, beside the detachment so it doesn't eat its share of the deadline.
                     launch {
                         val flushed = withTimeoutOrNull((deadline - environment.clock()).coerceAtLeast(1L)) {
+                            // What they tracked just before may still be on its way to the queue.
+                            afterQueuedWrites()
                             batchManager?.flushAs(user)
                             true
                         } != null
                         if (!flushed) KiroraLogger.e("Gave up waiting for Kirora; the user's unsent events are dropped.")
+                    }
+                    if (inAppSession != null) now {
+                        // What they read or deleted in the inbox just before.
+                        withTimeoutOrNull((deadline - environment.clock()).coerceAtLeast(1L)) { inAppCalls.inboxChangesSent(inAppSession) }
+                        inAppSession.stopInboxChanges()
                     }
                 }
             }
@@ -705,22 +804,26 @@ public class Kirora internal constructor(
 
     /**
      * At a sign-out, the events waiting from before sign-in, so the next user doesn't adopt them.
-     * With someone [signedIn] (or signing in), all of them. With nobody, only those that continued a signed-in
-     * user's visit: an app that restored its own session after a relaunch, before identify(), and
+     * [waiting] says which ([PurgeTarget]). With someone signed in (or signing in), all of them. With nobody,
+     * only those that continued a signed-in user's visit: an app that restored its own session after a relaunch, before identify(), and
      * the user it signs out made them. A visitor who never signed in keeps theirs (a sign-up funnel),
      * and so does every event when sessions are off, as nothing tells them apart. Those tracked
      * from here on wait for the next user.
      */
-    private suspend fun dropWaitingFromBeforeSignIn(signedIn: Boolean) {
+    private suspend fun dropWaitingFromBeforeSignIn(waiting: String) {
+        // Everything tracked before this sign-out is stored first, and nothing tracked after it. Not on
+        // the caller's scope: cancelling logout() mustn't leave them to the next user.
+        queueWrites.launchInQueue { dropForSignOut(waiting) }.join()
+    }
+
+    /** On the queue: drops the events a sign-out saved as [owner], which it then no longer has to. */
+    private suspend fun dropForSignOut(owner: String) {
         val queue = store ?: return
         try {
-            // On the queue's own dispatcher: everything tracked before this sign-out is stored first.
-            val dropped = inQueue { queue.clearUnowned(onlySignedInVisits = !signedIn) }
-            reportDropped(dropped, EventDropReason.UNDELIVERABLE)
-        } catch (e: CancellationException) {
-            throw e
+            reportDropped(queue.clearForSignOut(owner), EventDropReason.UNDELIVERABLE)
+            if (queue.isOnDisk) preferences?.removeSignOutPurge(owner)
         } catch (e: Exception) {
-            KiroraLogger.e("Couldn't drop the events waiting from before sign-in", e)
+            KiroraLogger.e("Couldn't drop a signed-out user's events", e)
         }
     }
 
@@ -733,19 +836,15 @@ public class Kirora internal constructor(
         foregroundRefresh = null
         inVisitOrder { sessionManager?.reset() }
         preferences?.clearUserData()
+        // The stream closes, what is on screen goes, and their held messages and unsent reports are forgotten.
+        inApp?.signedOut(user)
     }
 
     /** After the flush: what is left of [user]'s is dropped, so it never goes as the next user. */
     private fun dropOwnedBy(user: SignedInUser) {
         // Unless they signed in again meanwhile: then it's theirs to send.
         if (identity.user?.subject != user.subject) {
-            scope.launchInQueue {
-                try {
-                    reportDropped(store?.clearOwnedBy(user.subject) ?: 0, EventDropReason.UNDELIVERABLE)
-                } catch (e: Exception) {
-                    KiroraLogger.e("Couldn't drop the signed-out user's events", e)
-                }
-            }
+            scope.launchInQueue { dropForSignOut(user.subject) }
             appOpens?.clearOwnedBy(user.subject)
         }
         // Kept past a consent withdrawal only so the device could be detached.
@@ -850,14 +949,54 @@ public class Kirora internal constructor(
     /** Queues an event and returns at once. Never throws; [properties] are copied now. */
     @JvmOverloads
     public fun track(name: String, properties: Map<String, Any?>? = null) {
-        if (inBeforeSend.get() == true) {
-            KiroraLogger.e("Not tracked: called from beforeSend")
-            return
-        }
+        if (isCalledFromBeforeSend()) return
+        storeEvent(name, properties)
+        matchInAppTriggers(name, properties)
+    }
+
+    /**
+     * For the React Native and Flutter wrappers, which run the app's `beforeSend` in their own
+     * language. In-app triggers match [properties], the event as the app recorded it, which is never
+     * stored, sent or logged. [storedProperties] is what `beforeSend` left, to store and send: null
+     * stores nothing, an empty map an event with no properties. Otherwise as [track].
+     */
+    @KiroraInternalApi
+    public fun track(name: String, properties: Map<String, Any?>, storedProperties: Map<String, Any?>?) {
+        if (isCalledFromBeforeSend()) return
+        if (storedProperties != null) storeEvent(name, storedProperties)
+        matchInAppTriggers(name, properties)
+    }
+
+    private fun isCalledFromBeforeSend(): Boolean {
+        if (inBeforeSend.get() != true) return false
+        KiroraLogger.e("Not tracked: called from beforeSend")
+        return true
+    }
+
+    private fun storeEvent(name: String, properties: Map<String, Any?>?) {
         try {
             trackInternal(name, properties)
         } catch (e: Throwable) {
             KiroraLogger.e("Failed to track an event", e)
+        }
+    }
+
+    /** An in-app message may wait for it (format 4.5); whatever the app passed, it can't make track() throw. */
+    private fun matchInAppTriggers(name: String, properties: Map<String, Any?>?) {
+        try {
+            if (!destroyed) inApp?.eventTracked(name, properties)
+        } catch (e: Throwable) {
+            KiroraLogger.d("An event could not be checked against in-app triggers (${e.javaClass.simpleName})")
+        }
+    }
+
+    /** A message's `track` action: recorded like any event, but never counted for a trigger (format 4.5). */
+    private fun trackFromMessage(name: String, properties: Map<String, Any?>?) {
+        if (inBeforeSend.get() == true) return
+        try {
+            trackInternal(name, properties)
+        } catch (e: Throwable) {
+            KiroraLogger.e("Failed to track a message's event", e)
         }
     }
 
@@ -880,8 +1019,6 @@ public class Kirora internal constructor(
             null
         }
         val occurredAt = environment.clock()
-        // Decided now: whoever signs in or out later, this event stays this user's.
-        val owner = currentOwner()
 
         // Until start-up has read the stored consent and visit, reading them here would touch the
         // disk on the caller's thread, often the main one: the queue reads them, still in call order.
@@ -893,9 +1030,13 @@ public class Kirora internal constructor(
                     !trackingAllowed() -> Unit
                     snapshot == null -> invalid(name)
                     else -> {
-                        val pending = Pending(snapshot, occurredAt, owner, capture(provider, owner, surroundings))
-                        // After whatever the capture tracked itself (`Session Started`, say).
-                        launchWrite { held -> writeEvent(name, held) { pending } }
+                        // On the queue already, unless start-up has finished just now.
+                        inQueuePlace {
+                            val owner = currentOwner()
+                            val pending = Pending(snapshot, occurredAt, owner, capture(provider, owner, surroundings))
+                            // After whatever the capture tracked itself (`Session Started`, say).
+                            addWrite { writeEvent(name) { pending } }
+                        }
                     }
                 }
             }
@@ -905,58 +1046,83 @@ public class Kirora internal constructor(
             invalid(name)
             return
         }
-        val captured = capture(provider, owner, provider.surroundings())
-        // Not on this client's scope: destroy() must not cancel an event tracked before it, which
-        // waits in the database for the next client. (With no database, only in memory, it is
-        // this client's and goes with it, like the rest of its memory queue.)
-        // On the queue's thread, in call order; only the store write takes the queue's lock, so the
-        // next event's JSON is built while this one's waits on Room, and still lands after it.
-        launchWrite { locked ->
-            writeEvent(name, locked) {
-                // Consent withdrawn while this was waiting. A destroy() meanwhile doesn't drop it:
-                // it waits on the device for the next client. (A withdrawal through that client
-                // forgets queued events on this same queue, after this write.)
-                if (!consentAllowsTracking()) null else Pending(snapshot, occurredAt, owner, captured)
+        // Its place in the queue first, then whose it is: whoever signs in or out later, this event
+        // stays this user's.
+        inQueuePlace {
+            val owner = currentOwner()
+            val captured = capture(provider, owner, provider.surroundings())
+            addWrite {
+                writeEvent(name) {
+                    // Consent withdrawn while this was waiting. A destroy() meanwhile doesn't drop it:
+                    // it waits on the device for the next client. (A withdrawal through that client
+                    // forgets queued events on this same queue, after this write.)
+                    if (!consentAllowsTracking()) null else Pending(snapshot, occurredAt, owner, captured)
+                }
             }
         }
     }
 
     /**
-     * Runs [capture] on the queue's thread, holding the queue's lock ([locked]: already held), then
+     * Runs [capture] now, with its place in the queue already taken, so nothing called while it runs,
+     * such as a sign-in on another thread, gets ahead of what it stores. Inside another capture it
+     * shares that one's place.
+     */
+    private fun inQueuePlace(capture: () -> Unit) {
+        if (captureWrites.get() != null) return capture()
+        val writes = mutableListOf<suspend () -> Unit>()
+        val captured = CompletableDeferred<Unit>()
+        // Not on this client's scope: destroy() must not cancel an event tracked before it, which
+        // waits in the database for the next client. (With no database, only in memory, it is
+        // this client's and goes with it, like the rest of its memory queue.)
+        queueWrites.launchInQueue {
+            captured.await()
+            writes.forEach { it() }
+        }
+        captureWrites.set(writes)
+        try {
+            capture()
+        } finally {
+            captureWrites.remove()
+            captured.complete(Unit)
+        }
+    }
+
+    /**
+     * Runs [capture] on the queue's thread, holding the queue's lock, then
      * stores what it tracked (`Session Started`, an install, the event itself) before letting go:
      * they land in the order they were captured, and before a sign-in or sign-out called later.
      */
-    private suspend fun captureOnQueue(locked: Boolean = false, moment: CallMoment? = null, capture: () -> Unit) {
-        if (!locked) return queueOrder.withLock { captureOnQueue(locked = true, moment, capture) }
-        val nested = mutableListOf<suspend (locked: Boolean) -> Unit>()
+    private suspend fun captureOnQueue(moment: CallMoment? = null, capture: () -> Unit) {
+        val nested = mutableListOf<suspend () -> Unit>()
         val outer = callMoment.get()
         try {
-            nestedWrites.set(nested)
+            captureWrites.set(nested)
             // Judged as at the call: the consent and the user of that moment, not of now.
             if (moment != null) callMoment.set(moment)
             capture()
         } catch (e: Exception) {
             KiroraLogger.e("Could not capture an event", e)
         } finally {
-            nestedWrites.remove()
+            captureWrites.remove()
             callMoment.set(outer)
         }
-        nested.forEach { it(true) }
+        nested.forEach { it() }
     }
 
-    /** When a call was made: how many tracking answers had been given, and who was signed in. */
-    private class CallMoment(val answers: Int, val user: SignedInUser?)
+    /** When a call was made: how many tracking answers had been given, who was signed in, and who its events belong to. */
+    private class CallMoment(val answers: Int, val user: SignedInUser?, val eventOwner: String?)
 
-    private fun moment(): CallMoment = callMoment.get() ?: CallMoment(consentAnswers.get(), identity.user)
+    private fun moment(): CallMoment = callMoment.get() ?: CallMoment(consentAnswers.get(), identity.user, identity.eventOwner)
 
     /** Who is signed in, as of the call being captured. */
     private fun currentUser(): SignedInUser? = callMoment.get().let { if (it != null) it.user else identity.user }
 
-    private fun currentOwner(): String? = currentUser()?.subject
+    /** Who an event tracked by the call being captured belongs to. */
+    private fun currentOwner(): String? = callMoment.get().let { if (it != null) it.eventOwner else identity.eventOwner }
 
     /** Start-up hasn't read storage yet, or changes queued for it haven't run: this one follows them. */
     private fun mustWaitForStartUp(): Boolean =
-        nestedWrites.get() == null && !(startupReadsDone() && visitChangesWaiting.get() == 0)
+        captureWrites.get() == null && !(startupReadsDone() && visitChangesWaiting.get() == 0)
 
     /**
      * Runs a change to the visit now, or, while [mustWaitForStartUp], on the queue in call order,
@@ -965,10 +1131,11 @@ public class Kirora internal constructor(
     private fun inVisitOrder(change: () -> Unit) {
         if (!mustWaitForStartUp()) return change()
         visitChangesWaiting.incrementAndGet()
-        val moment = moment()
-        queueWrites.launch(queueWork) {
+        // As in [inQueuePlace]: its place first.
+        val moment = CompletableDeferred<CallMoment>()
+        queueWrites.launchInQueue {
             try {
-                captureOnQueue(moment = moment, capture = change)
+                captureOnQueue(moment.await(), change)
             } finally {
                 // None waiting: no captured call refers to an answer given before now (read
                 // first: a call queued from here on captures at least this many).
@@ -976,18 +1143,12 @@ public class Kirora internal constructor(
                 if (visitChangesWaiting.decrementAndGet() == 0) allowedBeforeAnswer.keys.removeIf { it <= answers }
             }
         }
+        moment.complete(moment())
     }
 
-    /**
-     * Stores an event on the queue, in call order; during [captureOnQueue], right after the
-     * capture, under the lock it holds ([write]'s `locked`).
-     */
-    private fun launchWrite(write: suspend (locked: Boolean) -> Unit) {
-        nestedWrites.get()?.let {
-            it.add(write)
-            return
-        }
-        queueWrites.launch(queueWork) { write(false) }
+    /** Stores an event in the place its capture took in the queue, after what it tracked itself. */
+    private fun addWrite(write: suspend () -> Unit) {
+        checkNotNull(captureWrites.get()) { "only during a capture" }.add(write)
     }
 
     /**
@@ -1026,8 +1187,8 @@ public class Kirora internal constructor(
         return Captured(sessionId, visitOwner, provider.getContext(sessionId, surroundings))
     }
 
-    /** Builds and stores the event [prepare] gives, on the queue; null leaves it untracked. [locked]: the queue's lock is held. */
-    private suspend fun writeEvent(name: String, locked: Boolean, prepare: () -> Pending?) {
+    /** Builds and stores the event [prepare] gives, on the queue, holding its lock; null leaves it untracked. */
+    private suspend fun writeEvent(name: String, prepare: () -> Pending?) {
         val queue = store ?: return
         val provider = contextProvider ?: return
         try {
@@ -1058,11 +1219,7 @@ public class Kirora internal constructor(
                 visitOwner = pending.captured.visitOwner,
                 sizeBytes = size
             )
-            if (locked) {
-                reportDropped(queue.add(entity), EventDropReason.QUEUE_FULL)
-            } else {
-                queueOrder.withLock { reportDropped(queue.add(entity), EventDropReason.QUEUE_FULL) }
-            }
+            reportDropped(queue.add(entity), EventDropReason.QUEUE_FULL)
             batchManager?.onEventQueued()
         } catch (e: CancellationException) {
             throw e
@@ -1104,7 +1261,222 @@ public class Kirora internal constructor(
 
     /** Records a `Screen Viewed` event. Screens are named by the app. */
     public fun trackScreenView(name: String) {
-        track("Screen Viewed", mapOf("name" to name))
+        setInAppScreen(name)
+        track(SCREEN_VIEWED, mapOf("name" to name))
+    }
+
+    /**
+     * For the React Native and Flutter wrappers, as the [track] for them: [name] is the screen in-app
+     * messages match, and [storedProperties] what `beforeSend` left of its event, or null to store nothing.
+     */
+    @KiroraInternalApi
+    public fun trackScreenView(name: String, storedProperties: Map<String, Any?>?) {
+        setInAppScreen(name)
+        track(SCREEN_VIEWED, mapOf("name" to name), storedProperties)
+    }
+
+    /** In-app screen rules match the latest name first, so a trigger on the event sees the new screen. */
+    private fun setInAppScreen(name: String) {
+        try {
+            if (!destroyed) inApp?.screenViewed(name)
+        } catch (e: Throwable) {
+            KiroraLogger.d("The screen could not be passed to in-app messages (${e.message})")
+        }
+    }
+
+    // ---- In-app messages -------------------------------------------------------------------
+
+    /**
+     * Pauses in-app messages, for a screen where nothing should interrupt, such as checkout.
+     * Nothing new is confirmed or shown; a message already on screen stays, and
+     * messages, recalls, events and delays keep arriving and counting. The inbox works as usual.
+     */
+    public fun pauseInApp() {
+        inApp?.setPaused(true)
+    }
+
+    /** Ends [pauseInApp]: what is ready shows. A restart ends a pause unless the app starts paused. */
+    public fun resumeInApp() {
+        inApp?.setPaused(false)
+    }
+
+    /**
+     * Shows a live in-app campaign's message to the signed-in user now, skipping its audience,
+     * screen rules, frequency and repeats: for a help link or a support agent. Only a campaign set
+     * to show on demand; Kirora refuses others. It runs after the calls made before it
+     * (`identify()`, `logout()`, `pauseInApp()`, `resumeInApp()`), as the user they leave signed in,
+     * and it waits up to 10 seconds for a sign-in and the connection to Kirora. Nothing happens
+     * while in-app is off or paused, or when nobody signs in within that time. Throws a [KiroraError] when
+     * Kirora refuses.
+     */
+    public suspend fun showMessage(campaignId: String) {
+        inAppCalls.showMessage(campaignId)
+    }
+
+    /** [showMessage] for callers outside coroutines; [onResult] gets null once asked, or the error, on the main thread. */
+    @JvmOverloads
+    public fun showMessageAsync(campaignId: String, onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("showMessage", onResult) { showMessage(campaignId) }
+    }
+
+    /**
+     * Hears what happens to in-app messages, on the main thread: shown, clicked,
+     * dismissed and failed, never the answers or the content. It can't change what the SDK does:
+     * links go to `handleDeepLink`, app actions to `handleInAppAction`. An error in it never
+     * affects the message.
+     */
+    public fun addInAppListener(listener: (KiroraInAppEvent) -> Unit) {
+        inAppCalls.addInAppListener(listener)
+    }
+
+    public fun removeInAppListener(listener: (KiroraInAppEvent) -> Unit) {
+        inAppCalls.removeInAppListener(listener)
+    }
+
+    // ---- The inbox ---------------------------------------------------------------------------
+
+    /**
+     * Opens the SDK's inbox panel, for the app's own button. Called while [identify] is under way, it
+     * opens once that user is signed in. Nothing happens when nobody is signed in or in-app is off.
+     */
+    public fun openInbox() {
+        inAppCalls.openInbox()
+    }
+
+    /**
+     * Draws in-app messages and the inbox light, dark or as the device is set, replacing
+     * [KiroraOptions.colorScheme]: for an app with its own dark-mode switch. A message on screen and an
+     * open inbox change at once, and the customer keeps their answers and place. An inbox theme with a
+     * `mode` keeps it. Not kept after a restart, so set it each time. Nothing happens while in-app is off.
+     */
+    public fun setColorScheme(scheme: KiroraColorScheme) {
+        inAppCalls.setColorScheme(scheme)
+    }
+
+    /**
+     * Restyles Kirora's inbox button, panel and list, replacing [KiroraOptions.inboxTheme].
+     * What's drawn changes at once, an open panel included. With null, the inbox goes back to the
+     * workspace's theme. An invalid value is left out, with a warning logged, and the rest still
+     * apply. Nothing happens while in-app is off.
+     */
+    public fun setInboxTheme(theme: KiroraInboxTheme?) {
+        inAppCalls.setInboxTheme(theme)
+    }
+
+    /**
+     * Sets the language of the inbox's own words, such as "Mark all as read", replacing
+     * [KiroraOptions.language]: for when the customer changes the language in your app. [language] is
+     * a BCP 47 tag, such as `fr` or `pt-BR`. An open inbox changes at once. With null, the inbox goes
+     * back to the languages your app declares. An invalid tag counts as null, with a warning logged.
+     * Not kept after a restart, so set it each time. Nothing happens while in-app is off.
+     */
+    public fun setLanguage(language: String?) {
+        inAppCalls.setLanguage(language)
+    }
+
+    /** Closes the SDK's inbox panel, if it's open. */
+    public fun closeInbox() {
+        inAppCalls.closeInbox()
+    }
+
+    /**
+     * Called at once and on every change with the unread count and the messages, newest first,
+     * on the main thread: for a button's count, or the app's own list. An error in it never
+     * affects the inbox.
+     */
+    public fun addInboxListener(listener: (KiroraInboxState) -> Unit) {
+        inAppCalls.addInboxListener(listener)
+    }
+
+    public fun removeInboxListener(listener: (KiroraInboxState) -> Unit) {
+        inAppCalls.removeInboxListener(listener)
+    }
+
+    /** The inbox the SDK holds, newest first. An app drawing its own list shows every title and body whole. */
+    public fun getInboxMessages(): List<KiroraInboxMessage> = inAppCalls.inbox.messages
+
+    /**
+     * Marks an inbox message read or unread, on every device of the user. The first read counts as
+     * the message's open. Throws a [KiroraError] when the call fails, after undoing it here.
+     */
+    public suspend fun markInboxMessageRead(messageId: String, read: Boolean) {
+        inAppCalls.markInboxMessageRead(messageId, read)
+    }
+
+    /** [markInboxMessageRead] for callers outside coroutines; [onResult] gets null when done, or the error, on the main thread. */
+    @JvmOverloads
+    public fun markInboxMessageReadAsync(messageId: String, read: Boolean, onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("markInboxMessageRead", onResult) { markInboxMessageRead(messageId, read) }
+    }
+
+    /** Marks every inbox message read, on every device of the user. Throws a [KiroraError] when the call fails. */
+    public suspend fun markAllInboxMessagesRead() {
+        inAppCalls.markAllInboxMessagesRead()
+    }
+
+    @JvmOverloads
+    public fun markAllInboxMessagesReadAsync(onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("markAllInboxMessagesRead", onResult) { markAllInboxMessagesRead() }
+    }
+
+    /**
+     * Deletes an inbox message on every device of the user. Kirora refuses when the workspace
+     * doesn't allow deleting or the message is transactional: offer Delete only where
+     * [KiroraInboxMessage.deletable] is true. Throws a [KiroraError] when refused.
+     */
+    public suspend fun deleteInboxMessage(messageId: String) {
+        inAppCalls.deleteInboxMessage(messageId)
+    }
+
+    @JvmOverloads
+    public fun deleteInboxMessageAsync(messageId: String, onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("deleteInboxMessage", onResult) { deleteInboxMessage(messageId) }
+    }
+
+    /**
+     * Loads the next older page of the inbox and adds it to the messages held, for your own list
+     * reaching its end; the SDK's panel does the same when scrolled to the bottom. Listeners then
+     * hear the longer list. Nothing happens when [KiroraInboxState.hasMore] is false. Throws a
+     * [KiroraError] when the call fails.
+     */
+    public suspend fun fetchNextInboxPage() {
+        inAppCalls.fetchNextInboxPage()
+    }
+
+    @JvmOverloads
+    public fun fetchNextInboxPageAsync(onResult: ((KiroraError?) -> Unit)? = null) {
+        inAppCalls.runAsync("fetchNextInboxPage", onResult) { fetchNextInboxPage() }
+    }
+
+    /**
+     * Opens an inbox message's link, or its [button]'s: `handleDeepLink` and
+     * `linkSchemes` apply. It's marked read and the click is reported, as the SDK's panel does.
+     */
+    @JvmOverloads
+    public fun openInboxMessage(messageId: String, button: KiroraInboxButtonType? = null) {
+        inAppCalls.openInboxMessage(messageId, button?.ordinal)
+    }
+
+    /** What the presenter asks of this client. */
+    private fun screensClient(manager: InAppManager) = object : ScreensClient {
+        override val linkSchemes: Set<String> get() = options.linkSchemes
+        override val handleDeepLink: ((String) -> Boolean)? get() = options.handleDeepLink
+        override val wrapperDeepLink: (suspend (String) -> Boolean)? get() = wrapperDeepLinkHandler
+        override val wrapperElementScroller: (suspend (String) -> Boolean)? get() = Companion.wrapperElementScroller
+        override val session: InAppSession? get() = manager.session
+        override val handleInAppAction: ((KiroraInAppAction) -> Unit)? get() = options.handleInAppAction
+        override fun trackFromMessage(name: String, properties: Map<String, Any?>?) = this@Kirora.trackFromMessage(name, properties)
+        override fun requestPushPermission(activity: Activity, callback: (PushPermission) -> Unit) =
+            this@Kirora.requestPushPermission(activity, callback)
+        override suspend fun setPushConsent(user: SignedInUser, granted: Boolean) = setPushConsentFrom(user, granted)
+        override fun changed() {
+            manager.session?.changed()
+        }
+        override fun placementAdded(placementId: String) = manager.placementAdded(placementId)
+        // Read as it is: reading it must never start a session.
+        override val visitId: String? get() = sessionManager?.sessionId
+        override val visitFile: File? =
+            namespace?.let { space -> appContext?.let { File(InAppManager.directory(it, space), "visit.json") } }
     }
 
     // ---- Consent ---------------------------------------------------------------------------
@@ -1255,6 +1627,8 @@ public class Kirora internal constructor(
             consentAnswers.set(number)
         }
         persistConsent(granted)
+        // Withdrawn, forgetTracking() below forgets the in-app reports too.
+        if (granted && trackingAllowed()) inApp?.trackingChanged(true)
         if (!granted) {
             batchManager?.cancel()
             forgetTracking()
@@ -1273,7 +1647,15 @@ public class Kirora internal constructor(
      */
     private fun forgetTracking(stillRefused: () -> Boolean = { true }) {
         if (stillRefused()) appOpens?.clearAll(stillRefused)
-        inVisitOrder { sessionManager?.reset(onlyIf = stillRefused) }
+        // Unsent displays and clicks; what the customer entered stays (in-app-messaging.md, decision 8).
+        if (stillRefused()) {
+            inApp?.trackingChanged(false)
+            inAppLeftovers?.trackingRefused()
+        }
+        inVisitOrder {
+            sessionManager?.reset(onlyIf = stillRefused)
+            inApp?.sessionReset()
+        }
         val queue = store
         if (queue != null) {
             scope.launchInQueue {
@@ -1305,15 +1687,29 @@ public class Kirora internal constructor(
     public suspend fun setPushConsent(granted: Boolean) {
         setupError?.let { throw KiroraError(it) }
         if (destroyed) throw KiroraError("this Kirora client was destroyed: nothing was recorded")
-        identity.settled()
-        consentCalls.withLock { recordPushConsent(granted) }
+        // Whoever it was made by, even if someone else has signed in by the time it's sent.
+        val caller = identity.userForThisCall()
+        // Its place among the choices is taken before anything waits, so an older one never comes last.
+        consentCalls.withLock {
+            val user = caller() ?: throw KiroraError("setPushConsent needs a signed-in user: call identify() first")
+            withContext(environment.io) { recordPushConsent(granted, user) }
+        }
+    }
+
+    /**
+     * A message's push button's consent (format 9.7), for [user] who tapped it: sent with their
+     * token, even if someone else signed in while the system asked for the permission.
+     */
+    internal suspend fun setPushConsentFrom(user: SignedInUser, granted: Boolean) {
+        if (destroyed) return
+        consentCalls.withLock { recordPushConsent(granted, user) }
     }
 
     /** One push-consent call at a time, so the saved value is the one Kirora applied last. */
     private val consentCalls = Mutex()
 
-    private suspend fun recordPushConsent(granted: Boolean) {
-        val user = identity.user ?: throw KiroraError("setPushConsent needs a signed-in user: call identify() first")
+    /** [granted] for [user], with their token. */
+    private suspend fun recordPushConsent(granted: Boolean, user: SignedInUser) {
         val api = apiService ?: throw KiroraError("Kirora is not set up")
         val response = try {
             identity.authorized(user) { api.updatePushConsent(PushConsentRequest(granted), it) }
@@ -1339,7 +1735,8 @@ public class Kirora internal constructor(
     /** [setPushConsent] for callers outside coroutines; [onResult] gets null once recorded, or the error. */
     @JvmOverloads
     public fun setPushConsentAsync(granted: Boolean, onResult: ((KiroraError?) -> Unit)? = null) {
-        callbackScope.launch {
+        // At once, so a sign-out or sign-in called after it can't come first.
+        callbackScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val error = try {
                 setPushConsent(granted)
                 null
@@ -1387,15 +1784,15 @@ public class Kirora internal constructor(
      * The device's own push on/off, kept in its storage, not the user's: it survives sign-out and
      * applies to whoever signs in next. `false` detaches the device (retried in the background as
      * logout's detachment is); while it holds, `identify()` does not register. `true` forgets the
-     * choice and registers if permission is already granted, never prompting. Never fails. Not
+     * choice and registers if permission is already granted, never prompting. Saved at once, so
+     * closing the app can't lose it; of several quick calls, the last one wins. Never fails. Not
      * marketing consent: that is [setPushConsent].
      */
     public suspend fun setPushEnabled(enabled: Boolean) {
         val manager = pushManager ?: return
         if (destroyed) return
-        identity.settled()
         try {
-            manager.setEnabled(enabled, identity.user)
+            manager.setEnabled(enabled)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1552,6 +1949,8 @@ public class Kirora internal constructor(
         networkMonitor?.stop()
         networkMonitor = null
         sessionManager?.stop()
+        // Closes the stream and keeps the rest for the next client.
+        inAppCalls.end()
         scope.cancel()
         synchronized(Kirora::class.java) {
             if (active === this) active = null
@@ -1571,6 +1970,7 @@ public class Kirora internal constructor(
         return parsed.host in setOf("localhost", "127.0.0.1", "10.0.2.2")
     }
 
+    @VisibleForTesting
     internal val databaseForTesting: KiroraDatabase?
         get() = database
 
@@ -1579,6 +1979,8 @@ public class Kirora internal constructor(
 
         /** True while `beforeSend` runs on this thread, so tracking from inside it is refused. */
         private val inBeforeSend = ThreadLocal<Boolean>()
+
+        private const val SCREEN_VIEWED = "Screen Viewed"
 
         /**
          * For the React Native and Flutter wrappers: the `Kirora-SDK` header names the wrapper
@@ -1604,6 +2006,19 @@ public class Kirora internal constructor(
             wrapperDeepLinkHandler = handleDeepLink
             wrapperForegroundHandler = onForegroundNotification
             wrapperCallbacksSet.complete(Unit)
+        }
+
+        /**
+         * For the Flutter wrapper, whose widgets Android can't scroll to: [handler] scrolls to the
+         * element a tour's step points at, and answers whether it did. Called on the main thread when
+         * the element is marked in the window in front but not in view, even while its view is hidden.
+         * After 1.5 seconds without an answer, or a `false`, the SDK tries Android's own scrolling.
+         * Null removes it.
+         */
+        @KiroraInternalApi
+        @JvmStatic
+        public fun setWrapperElementScroller(handler: (suspend (elementId: String) -> Boolean)?) {
+            wrapperElementScroller = handler
         }
 
         /**
@@ -1640,6 +2055,7 @@ public class Kirora internal constructor(
         public fun wrapperDetached() {
             wrapperDeepLinkHandler = null
             wrapperForegroundHandler = null
+            wrapperElementScroller = null
             if (wrapperCallbacksSet.isCompleted) wrapperCallbacksSet = CompletableDeferred()
         }
 
@@ -1681,16 +2097,7 @@ public class Kirora internal constructor(
                 withTimeoutOrNull(LAUNCH_LINK_WAIT_MS) { wrapperCallbacksSet.await() }
                 val handler = wrapperDeepLinkHandler
                 val handled = handler != null && active?.options?.handleDeepLink == null &&
-                    (withTimeoutOrNull(WRAPPER_ANSWER_MS) {
-                        try {
-                            handler(url)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            KiroraLogger.e("Error in the wrapper's deep link handler", e)
-                            false
-                        }
-                    } ?: false)
+                    askWrapper(handler, url)
                 if (!handled) whenInForeground { openLaunchLink(app, url) }
             }
         }
@@ -1736,8 +2143,8 @@ public class Kirora internal constructor(
         @Volatile
         internal var wrapperForegroundHandler: (suspend (Map<String, String>) -> Boolean)? = null
 
-        /** How long a wrapper's callback is awaited before the SDK acts as if there were none. */
-        internal const val WRAPPER_ANSWER_MS = 1_500L
+        @Volatile
+        internal var wrapperElementScroller: (suspend (String) -> Boolean)? = null
 
         /** True when the push data carries `kirora: "true"`: a Kirora push. */
         public fun isKiroraPush(data: Map<String, String>): Boolean = KiroraPushDisplay.isKiroraPush(data)
@@ -1861,7 +2268,7 @@ public class Kirora internal constructor(
          * tracked before it, by this client or one it replaced. Tasks start one at a time in call
          * order on [queueWork], and [queueOrder] (fair) keeps that order while one waits on Room's own
          * executor, when the thread would otherwise start the next. Enter only through
-         * [launchInQueue] and [inQueue] (and the event write, which takes the lock for its store write).
+         * [launchInQueue] and [inQueue].
          */
         private val queueWork: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(1)
         private val queueOrder = Mutex()
@@ -1878,6 +2285,7 @@ public class Kirora internal constructor(
             withContext(queueWork) { queueOrder.withLock { block() } }
 
         /** Holds the event queue until [release] completes, for tests. */
+        @VisibleForTesting
         internal fun holdQueueForTesting(release: CountDownLatch) {
             queueWrites.launchInQueue { release.await() }
         }
@@ -1898,11 +2306,13 @@ public class Kirora internal constructor(
         private class PendingChoice(val granted: Boolean)
 
         /** Holds tracking-choice writes until [release] completes, for tests. */
+        @VisibleForTesting
         internal fun holdConsentWritesForTesting(release: CountDownLatch) {
             lastConsentWrite = consentWrites.launch { release.await() }
         }
 
         /** Waits for tracking-choice writes already started, for tests. */
+        @VisibleForTesting
         internal suspend fun awaitConsentSavedForTesting() {
             lastConsentWrite?.join()
         }
@@ -1921,6 +2331,7 @@ public class Kirora internal constructor(
         @Volatile
         internal var refreshRetryMs = 15_000L
 
+        @VisibleForTesting
         internal fun resetForTesting() {
             active?.destroy()
             active = null
@@ -1930,6 +2341,7 @@ public class Kirora internal constructor(
             foregroundHandler = null
             wrapperDeepLinkHandler = null
             wrapperForegroundHandler = null
+            wrapperElementScroller = null
             launchIntegration = false
             wrapperCallbacksSet = CompletableDeferred()
             processLifecycle = { AppLifecycle.get() }

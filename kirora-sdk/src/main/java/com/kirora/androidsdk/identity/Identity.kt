@@ -3,6 +3,7 @@ package com.kirora.androidsdk.identity
 import com.kirora.androidsdk.model.AuthFailureReason
 import com.kirora.androidsdk.model.UserTokenError
 import com.kirora.androidsdk.utils.JwtClaims
+import com.kirora.androidsdk.utils.KiroraLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.TimeoutCancellationException
@@ -50,6 +51,14 @@ internal class SignedInUser(
      */
     @Volatile
     var refusedToken: String? = null
+
+    /** The token Kirora last refused, whether or not fetchUserToken can replace it (set by [Identity] only). */
+    @Volatile
+    var lastRefused: String? = null
+
+    /** Signed in, with the events waiting from before still to become theirs. */
+    @Volatile
+    var isAwaitingAdoption: Boolean = true
 
     /** Paused: Kirora refused the current token and nothing can replace it but identify(). */
     val waitingForToken: Boolean
@@ -150,24 +159,45 @@ internal class Identity(
     @Volatile
     private var signingIn: CompletableDeferred<Unit>? = null
 
-    /** Changes with every [signIn] and [end]. */
-    val generation: Int
-        get() = calls.get()
+    /** The [calls] number of the latest sign-in, still under way or not. */
+    private var latestSignIn = 0
+
+    /** The latest sign-in is asking `fetchUserToken` who it's for: it may be someone else than [user]. */
+    private var isAwaitingToken = false
+
+    /** Who an event tracked now belongs to; null, for whoever signs in next, while a sign-in waits for its token. */
+    val eventOwner: String?
+        @Synchronized get() = user?.subject.takeUnless { isAwaitingToken }
+
+    /** The latest sign-in until its user is the one in-app works for, or it ends; and that user, once known. */
+    private class Applying(val done: CompletableDeferred<Unit> = CompletableDeferred(), @Volatile var user: SignedInUser? = null)
+    @Volatile
+    private var applying: Applying? = null
 
     val canRefresh: Boolean
         get() = fetchUserToken != null
 
     /**
      * Signs in with [token], or one from `fetchUserToken`, then runs [onSignedIn] with the user.
-     * Does nothing if a later sign-in or sign-out decided who is signed in meanwhile. The same
+     * Does nothing if a later sign-in or sign-out decided who is signed in meanwhile, and doesn't
+     * throw once a later sign-in replaced it. The same
      * `sub` signing in again keeps its [SignedInUser], with the new token.
      */
-    suspend fun signIn(token: String?, onSignedIn: suspend (previous: SignedInUser?, user: SignedInUser) -> Unit) {
+    suspend fun signIn(
+        token: String?,
+        /** The latest sign-in now waits for `fetchUserToken`, with this user signed in until it answers. Must return at once. */
+        onAwaitingToken: (current: SignedInUser) -> Unit = {},
+        onSignedIn: suspend (previous: SignedInUser?, user: SignedInUser) -> Unit
+    ) {
         val done = CompletableDeferred<Unit>()
+        val mine = Applying()
         // Together, so an older call can never leave its own as the latest sign-in.
         val call = synchronized(this) {
             signingIn = done
-            calls.incrementAndGet()
+            applying = mine
+            isAwaitingToken = token == null
+            if (token == null) user?.let(onAwaitingToken)
+            calls.incrementAndGet().also { latestSignIn = it }
         }
         try {
             val userToken = token ?: fetchToken()
@@ -180,13 +210,29 @@ internal class Identity(
                 } else {
                     SignedInUser(userToken, subject, clock())
                 }
+                signedIn.isAwaitingAdoption = true
                 user = signedIn
+                isAwaitingToken = false
+                mine.user = signedIn
                 previous to signedIn
             }
             onSignedIn(previous, signedIn)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A later sign-in took its place, and answers for who is signed in.
+            if (synchronized(this) { call == latestSignIn }) throw e
+            KiroraLogger.d("An earlier identify() failed after a later one replaced it (${e.message})")
         } finally {
             done.complete(Unit)
-            synchronized(this) { if (signingIn === done) signingIn = null }
+            mine.done.complete(Unit)
+            synchronized(this) {
+                if (signingIn === done) {
+                    signingIn = null
+                    // Failed: whoever was signed in still is, and what they track from now on is theirs.
+                    isAwaitingToken = false
+                }
+            }
         }
     }
 
@@ -200,7 +246,9 @@ internal class Identity(
         val abandoned = signingIn
         // No longer under way: nothing waits on it, nothing counts it.
         abandoned?.complete(Unit)
+        applying?.done?.complete(Unit)
         signingIn = null
+        isAwaitingToken = false
         val outgoing = user
         user = null
         return Ended(outgoing, abandonedSignIn = abandoned != null)
@@ -213,13 +261,73 @@ internal class Identity(
     @Synchronized
     fun restore(signedIn: SignedInUser) {
         calls.incrementAndGet()
+        isAwaitingToken = false
+        signedIn.isAwaitingAdoption = true
         user = signedIn
     }
 
 
+    /** [signedIn]'s in-app session is the one in use: what waited in [applied] goes on, before the sign-in ends. */
+    fun nowApplied(signedIn: SignedInUser) {
+        applying?.takeIf { it.user === signedIn }?.done?.complete(Unit)
+    }
+
+    /** Waits until the latest sign-in's user is the one in-app works for, or it failed: sooner than [settled]. */
+    suspend fun applied() {
+        while (true) {
+            val latest = applying ?: return
+            latest.done.await()
+            // A newer one meanwhile is waited for too.
+            if (applying === latest) return
+        }
+    }
+
+    /**
+     * As [userForThisCall], for in-app: it answers as soon as in-app works for the user signing in,
+     * and a sign-in that failed leaves whoever was signed in before it.
+     */
+    @Synchronized
+    fun appliedUserForThisCall(): suspend () -> SignedInUser? {
+        val call = calls.get()
+        val underWay = applying?.takeUnless { it.done.isCompleted }
+        val now = user
+        return {
+            if (underWay == null) {
+                now
+            } else {
+                underWay.done.await()
+                synchronized(this) { user?.takeIf { it === underWay.user || call == calls.get() } }
+            }
+        }
+    }
+
+    /** Whether [applied] would wait. */
+    val isApplying: Boolean
+        get() = applying?.done?.isCompleted == false
+
     /** Waits for the latest sign-in, whatever its outcome. */
     suspend fun settled() {
         signingIn?.await()
+    }
+
+    /**
+     * Who a call made now is for: the user signed in, or the one signing in, once they are. Null with
+     * neither, or when another sign-in or a sign-out came before that one ended. Settled now;
+     * what it answers waits for the sign-in.
+     */
+    @Synchronized
+    fun userForThisCall(): suspend () -> SignedInUser? {
+        val call = calls.get()
+        val underWay = signingIn?.takeUnless { it.isCompleted }
+        val now = user
+        return {
+            if (underWay == null) {
+                now
+            } else {
+                underWay.await()
+                synchronized(this) { user.takeIf { call == calls.get() } }
+            }
+        }
     }
 
     /** A sign-in under way (waiting for its token, or finishing), which [end] would abandon. */
@@ -233,16 +341,23 @@ internal class Identity(
      * already refreshed. Throws [UserTokenError] when the fetch fails.
      */
     suspend fun refresh(signedIn: SignedInUser, refusedToken: String): String? {
+        if (user === signedIn && signedIn.token != refusedToken) return signedIn.token
         if (fetchUserToken == null) {
             refused(signedIn, refusedToken)
             return null
         }
         if (user !== signedIn) return null
-        if (signedIn.token != refusedToken) return signedIn.token
         return refreshMutex.withLock {
             if (user !== signedIn) return@withLock null
             if (signedIn.token != refusedToken) return@withLock signedIn.token
-            val fresh = fetchToken()
+            val fresh = try {
+                fetchToken()
+            } catch (e: UserTokenError) {
+                // identify() gave one meanwhile.
+                if (user === signedIn && signedIn.token != refusedToken) return@withLock signedIn.token
+                throw e
+            }
+            if (user === signedIn && signedIn.token != refusedToken) return@withLock signedIn.token
             val subject = JwtClaims.subject(fresh)
             if (user !== signedIn || subject == null || subject != signedIn.tokenSubject) return@withLock null
             signedIn.replaceToken(fresh, clock())
@@ -255,6 +370,7 @@ internal class Identity(
      * request as [signedIn] waits ([SignedInUser.waitingForToken]), whether or not they're still signed in.
      */
     fun refused(signedIn: SignedInUser, token: String) {
+        signedIn.lastRefused = token
         if (fetchUserToken == null) signedIn.refusedToken = token
     }
 
@@ -268,9 +384,16 @@ internal class Identity(
         val token = signedIn.token
         val response = call("Bearer $token")
         if (response.code() != 401) return response
-        val fresh = refresh(signedIn, token) ?: return response
-        return if (fresh == token) response else call("Bearer $fresh")
+        val fresh = refresh(signedIn, token)
+        if (fresh == null || fresh == token) {
+            refused(signedIn, token)
+            return response
+        }
+        return call("Bearer $fresh").also { if (it.code() == 401) refused(signedIn, fresh) }
     }
+
+    /** After a 401: whether [signedIn]'s token is still the one refused, not replaced by identify() since. */
+    fun tokenStillRefused(signedIn: SignedInUser): Boolean = signedIn.lastRefused == signedIn.token
 
     private suspend fun fetchToken(): String {
         val fetch = fetchUserToken ?: throw UserTokenError("pass identify() a user token, or set fetchUserToken")

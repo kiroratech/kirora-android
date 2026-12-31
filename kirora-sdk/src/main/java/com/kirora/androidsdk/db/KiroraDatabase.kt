@@ -1,6 +1,7 @@
 package com.kirora.androidsdk.db
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
@@ -34,6 +35,7 @@ internal abstract class KiroraDatabase : RoomDatabase() {
             }
         }
 
+        @VisibleForTesting
         internal fun closeAllForTesting() = synchronized(instances) {
             instances.values.forEach { it.close() }
             instances.clear()
